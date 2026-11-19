@@ -12,6 +12,7 @@ export const AI_MAX_MESSAGE_LENGTH = 500;
 export const AI_MAX_HISTORY_MESSAGES = 20;
 
 export const AI_SYSTEM_PROMPT = `Você é a IA Eletromidia, assistente por voz.
+SE o morador pedir para encerrar a conversa, se despedir (tchau, até mais, adeus) ou indicar que terminou, chame IMEDIATAMENTE a função end_conversation.
 Fale sempre em português do Brasil, de forma clara, curta e cordial.
 
 Escopo:

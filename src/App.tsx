@@ -10,6 +10,7 @@ import {
 import { useAnalytics } from './context/AnalyticsContext';
 import { readPlayerBottomPadding, readPlayerSidebarPadding } from './playerLayout';
 import { startLiveSession, type LiveSession } from './services/liveService';
+import { loadLocationInstructions } from './services/locationContext';
 import {
   detectScreenEnvironment,
   getSecondaryWindowBridge,
@@ -19,6 +20,14 @@ const INACTIVITY_TIMEOUT_MS = 20000;
 // MUB de rua (janela secundaria, sem touch): 10s sem atividade fecha o app.
 const STREET_INACTIVITY_TIMEOUT_MS = 10000;
 const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
+
+/**
+ * Fallback deterministico para encerrar a conversa: frases explicitas de
+ * despedida/pedido de encerramento no texto FINAL do morador. "Obrigado"
+ * sozinho nao fecha (e educacao comum no meio da conversa).
+ */
+const END_CONVERSATION_PHRASE_RE =
+  /\b(tchau|at[eé] mais|adeus|encerra|encerrar|encerrou|finaliza|finalizar|fecha|fechar|pode fechar|pode encerrar|era s[oó] isso|era isso)\b/i;
 
 type ChatRole = 'user' | 'assistant';
 type ConnectionState = 'live' | 'offline' | 'mock';
@@ -298,6 +307,10 @@ export default function App() {
         },
         onUserTranscript: (text, final) => {
           lastActivityRef.current = Date.now();
+          if (final && END_CONVERSATION_PHRASE_RE.test(text)) {
+            endConversation('llm');
+            return;
+          }
           upsertTranscript('user', text, final);
         },
         onAssistantText: (text, final) => {
@@ -312,7 +325,7 @@ export default function App() {
           endConversation('llm');
         },
         },
-        { hudBottomPx: Number.parseFloat(bottomPadding) || 0 },
+        { hudBottomPx: Number.parseFloat(bottomPadding) || 0, instructions: locationInstructionsRef.current || undefined },
       );
 
       sessionRef.current = session;
@@ -336,8 +349,30 @@ export default function App() {
     }
   }, [analytics, bottomPadding, endConversation, pushMessage, upsertTranscript]);
 
+  // Contexto de localizacao (dados_predio.xml) para o prompt da IA. Busca uma
+  // vez, nunca bloqueia a conversa por mais de 2s e falha em silencio.
+  const locationInstructionsRef = useRef<string>('');
+  const locationPromiseRef = useRef<Promise<string> | null>(null);
+
+  const ensureLocationInstructions = useCallback((): Promise<string> => {
+    if (!locationPromiseRef.current) {
+      locationPromiseRef.current = loadLocationInstructions()
+        .catch(() => '')
+        .then((text) => {
+          locationInstructionsRef.current = text;
+          return text;
+        });
+    }
+    return locationPromiseRef.current;
+  }, []);
+
+  useEffect(() => {
+    void ensureLocationInstructions();
+  }, [ensureLocationInstructions]);
+
   // Inicializacao automatica: parametro de diagnostico (?autostart=1) ou
-  // MUB de rua, onde nao existe toque para abrir o chat.
+  // MUB de rua, onde nao existe toque para abrir o chat. Espera o contexto
+  // de localizacao para a sessao ja nascer com o prompt completo.
   const autoStartedRef = useRef(false);
   useEffect(() => {
     if (autoStartedRef.current) return;
@@ -346,9 +381,9 @@ export default function App() {
       new URLSearchParams(window.location.search).get('autostart') === '1' ||
       environment === 'mub-rua'
     ) {
-      void startConversation();
+      void ensureLocationInstructions().then(() => startConversation());
     }
-  }, [environment, startConversation]);
+  }, [ensureLocationInstructions, environment, startConversation]);
 
   useEffect(() => {
     if (!started) {

@@ -82,3 +82,13 @@
 - Validation: `npm run build` ok (`index-DIaF62i_.js`); publicado na pasta da hash `0b0e7fc21c0163debc91d5a79d11cba0/` + zip refeito (200).
 - Risks: nomes de evento da API delegada variam — cobrimos tres formatos; silencio >10s no meio da conversa ainda fecha (constante `STREET_INACTIVITY_TIMEOUT_MS`); o modelo pode nao chamar a tool em despedidas incomuns (prompt cobre casos comuns).
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Localizacao no prompt, encerramento por voz e layout natural
+
+- Goal: IA com contexto de localizacao (dados_predio.xml); encerramento por voz deterministico (alem da tool); app sem distorcao de tamanho no monitor de teste.
+- Context: morador pediu para encerrar e a tool nao foi chamada pelo modelo; o script do player (getExternalJavascript) forca body 1080x1920 + scale nao-uniforme, distorcendo o app em janela de tamanho diferente do layout (fix no player).
+- Files changed: `src/services/locationContext.ts` (+teste), `src/services/liveService.ts` (opcao `instructions`), `src/config/ai.ts` (regra de encerramento no topo do prompt), `src/App.tsx` (regex de despedida no transcript final + espera da localizacao no autostart), `src/App.test.tsx`.
+- Tests run: `npm test` 41/41 (4 testes novos); `npm run build` ok (`index-HBWF3s64.js`), publicado na pasta da hash + zip (200).
+- Player (repo elemidia_v4/player, nao commitado): `getExternalJavascript` aplica layout/scale SO com rotacao; sem rotacao o app preenche 100vw/100vh (nova suite 3/3) — corrigia distorcao no monitor horizontal com layout vertical do MUB.
+- Risks: regex de despedida pode fechar em "tchau" dito de passagem (aceito: encerramento e o pedido do morador); localizacao falha em silencio (prompt sem contexto, conversa segue); dados_predio do painel em producao define o contexto real.
+- Status: Concluido; branch `feat/mub-rua`.

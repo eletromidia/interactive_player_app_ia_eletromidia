@@ -34,6 +34,9 @@ describe('IA Eletromidia App', () => {
       ipcRenderer: { sendMessage: sendMessageMock },
     };
 
+    // O app busca o dados_predio.xml ao montar; sem stub o jsdom faz fetch real.
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+
     // Os testes deste arquivo descrevem o contrato do container (telas de elevador).
     setScreenParam('container');
 
@@ -47,6 +50,7 @@ describe('IA Eletromidia App', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     setScreenParam('container');
   });
 
@@ -254,5 +258,54 @@ describe('IA Eletromidia App', () => {
     expect(stopMock).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+  });
+
+  test('no mub de rua, fecha quando o morador pede para encerrar por voz', async () => {
+    setScreenParam('mub-rua');
+    renderApp();
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    act(() => {
+      handlers.onUserTranscript?.('Pode encerrar a conversa, obrigado pelo atendimento', true);
+    });
+
+    expect(stopMock).toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
+  });
+
+  test('nao fecha com agradecimento simples no meio da conversa', async () => {
+    setScreenParam('mub-rua');
+    renderApp();
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    act(() => {
+      handlers.onUserTranscript?.('Muito obrigado pela ajuda', true);
+    });
+
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+  });
+
+  test('autostart do mub de rua espera o contexto de localizacao', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      text: async () =>
+        '<?xml version="1.0"?><predio><nome>totem_18</nome><cidade>Sao Paulo</cidade><estado>SP</estado></predio>',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(startLiveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        instructions: expect.stringContaining('totem_18'),
+      }),
+    );
   });
 });

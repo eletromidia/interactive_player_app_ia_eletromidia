@@ -34,6 +34,8 @@ export interface LiveSession {
 export interface LiveSessionOptions {
   /** Distancia do rodape (barra de servico) em px; o painel de audio fica 30px acima. */
   hudBottomPx?: number;
+  /** Sobrescreve as instrucoes (AI_SYSTEM_PROMPT), ex.: com contexto de localizacao. */
+  instructions?: string;
 }
 
 const USER_IDLE_MS = 1200;
@@ -656,7 +658,7 @@ export async function startLiveSession(
       body: JSON.stringify({
         session: {
           model: AI_LIVE_MODEL,
-          instructions: AI_SYSTEM_PROMPT,
+          instructions: options.instructions?.trim() || AI_SYSTEM_PROMPT,
           audio: { output: { voice: AI_LIVE_VOICE } },
           delegation: {
             type: 'responses',
