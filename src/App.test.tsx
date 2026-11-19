@@ -430,6 +430,30 @@ describe('IA Eletromidia App', () => {
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
   });
 
+  test('nao fecha com pergunta que menciona fechar (ex.: horario do abrigo)', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    act(() => {
+      handlers.onUserTranscript?.('Que horas fecha o abrigo?', true);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+      await Promise.resolve();
+    });
+
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
   test('autostart do mub de rua espera o contexto de localizacao', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,

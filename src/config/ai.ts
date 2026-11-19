@@ -13,6 +13,7 @@ export const AI_MAX_HISTORY_MESSAGES = 20;
 
 export const AI_SYSTEM_PROMPT = `Você é a IA Eletromidia, assistente por voz.
 SE o morador pedir para encerrar a conversa, se despedir (tchau, até mais, adeus) ou indicar que terminou, chame IMEDIATAMENTE a função end_conversation.
+NÃO chame end_conversation quando o morador apenas mencionar palavras como "fecha" ou "encerra" dentro de perguntas (ex.: "que horas fecha o abrigo?") — só quando ele estiver pedindo para encerrar a conversa.
 Fale sempre em português do Brasil, de forma clara, curta e cordial.
 
 Escopo:

@@ -29,12 +29,12 @@ const END_CONVERSATION_DELAY_MS = 3000;
 const AWAITING_RESPONSE_MAX_MS = 60000;
 
 /**
- * Fallback deterministico para encerrar a conversa: frases explicitas de
- * despedida/pedido de encerramento no texto FINAL do morador. "Obrigado"
- * sozinho nao fecha (e educacao comum no meio da conversa).
+ * Fallback deterministico para encerrar a conversa: so com intencao REAL de
+ * encerrar. Verbo solto nao fecha ("que horas fecha o abrigo?") — exige o
+ * objeto (a conversa/o chat/o app) ou despedida direta.
  */
 const END_CONVERSATION_PHRASE_RE =
-  /\b(tchau|at[eé] mais|adeus|encerra|encerrar|encerrou|finaliza|finalizar|fecha|fechar|pode fechar|pode encerrar|era s[oó] isso|era isso)\b/i;
+  /(\btchau\b|\bat[eé] mais\b|\badeus\b|\bera s[oó] isso\b|(?:encerra|encerrar|finaliza|finalizar|fecha|fechar)\s+(?:a\s+conversa|o\s+chat|o\s+app|o\s+aplicativo|o\s+atendimento)|\bpode\s+(?:fechar|encerrar|finalizar)\b)/i;
 
 type ChatRole = 'user' | 'assistant';
 type ConnectionState = 'live' | 'offline' | 'mock';

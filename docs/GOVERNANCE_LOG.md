@@ -110,3 +110,13 @@
 - Contexto externo: o "app em 1/4 da tela" era o `<redimensionar>` ativo no system.xml (janela 540x960 = 1/4 da tela vertical) — desativado no system.xml local; registro definitivo no painel.
 - Risks: resposta que nunca chega deixa a conversa aberta por ate ~70s (60 de guarda + 10 de inatividade) antes de fechar — aceitavel frente a cortar resposta em andamento.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Regex de encerramento so com intencao real
+
+- Goal: perguntas que mencionam fechar/encerrar ("que horas fecha o abrigo?") nao podem fechar o app — fechamento so com intencao real de encerrar.
+- Context: fechamento as 15:34:53 durante espera de resposta (log sem guardrail do player = app fechou sozinho); causa mais provavel: regex antiga casava verbo solto "fecha/encerra/finaliza".
+- Files changed: `src/App.tsx` (regex exige objeto "a conversa/o chat/o app/o atendimento" ou despedida direta; removidos verbos soltos), `src/config/ai.ts` (regra negativa no prompt contra o mesmo falso positivo), `src/App.test.tsx`.
+- Tests run: `npm test` 45/45 (teste novo: "Que horas fecha o abrigo?" nao fecha); `npm run build` ok, publicado na pasta da hash (200).
+- Player: `SecondaryWindowHost.close()` agora loga o motivo do fechamento (info, secondary_window) — diagnostico futuro; suite 7/7.
+- Risks: o modelo ainda pode chamar end_conversation erroneamente (prompt endurecido, mas sem garantia); regex nao cobre despedidas muito criativas — o 10s de inatividade cobre.
+- Status: Concluido; branch `feat/mub-rua`.
