@@ -150,3 +150,12 @@
 - Tests run: `npm test` 50/50; `npm run build` ok, publicado na pasta da hash (200).
 - Risks: janela abandonada no meio de conversa fica ate ~60s (guardrail do player) — comportamento intencional.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Regra final de encerramento: 15s de inatividade, 5s para despedida
+
+- Goal: alinhar com a regra do produto — conversa sem limite de tempo, encerra por inatividade real >15s; comando de encerramento do modelo/despedida fecha em 5s.
+- Context: a rodada anterior removeu o fechamento por silencio apos a primeira fala (tolerancia no guardrail de 60s do player); a regra correta e 15s de inatividade sempre, com as guardas de atividade (texto, audio da IA, resposta pendente, conexao).
+- Files changed: `src/App.tsx` (STREET_INACTIVITY_TIMEOUT_MS 10000 -> 15000; END_CONVERSATION_DELAY_MS 3000 -> 5000; removido hasUserSpokenRef), `src/App.test.tsx` (50 testes).
+- Tests run: `npm test` 50/50; `npm run build` ok, publicado na pasta da hash (200).
+- Risks: pausa de >15s apos a ultima resposta fecha — e a regra definida; audio em andamento e resposta pendente continuam contando como atividade.
+- Status: Concluido; branch `feat/mub-rua`.

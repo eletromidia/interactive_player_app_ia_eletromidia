@@ -179,7 +179,7 @@ describe('IA Eletromidia App', () => {
     expect(await screen.findByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
   });
 
-  test('no mub de rua, fecha a janela apos 10s sem atividade', async () => {
+  test('no mub de rua, fecha a janela apos 15s sem atividade', async () => {
     vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
@@ -190,7 +190,7 @@ describe('IA Eletromidia App', () => {
     expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
     await act(async () => {
-      vi.advanceTimersByTime(10500);
+      vi.advanceTimersByTime(15500);
       await Promise.resolve();
     });
 
@@ -245,7 +245,7 @@ describe('IA Eletromidia App', () => {
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
     await act(async () => {
-      vi.advanceTimersByTime(3000);
+      vi.advanceTimersByTime(5000);
       await Promise.resolve();
     });
 
@@ -276,7 +276,7 @@ describe('IA Eletromidia App', () => {
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
     await act(async () => {
-      vi.advanceTimersByTime(3000);
+      vi.advanceTimersByTime(5000);
       await Promise.resolve();
     });
 
@@ -304,7 +304,7 @@ describe('IA Eletromidia App', () => {
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
     await act(async () => {
-      vi.advanceTimersByTime(3000);
+      vi.advanceTimersByTime(5000);
       await Promise.resolve();
     });
 
@@ -313,7 +313,7 @@ describe('IA Eletromidia App', () => {
     vi.useRealTimers();
   });
 
-  test('morador voltou a falar durante a espera de 3s: encerramento cancelado', async () => {
+  test('morador voltou a falar durante a espera de 5s: encerramento cancelado', async () => {
     vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
@@ -364,18 +364,18 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A resposta comeca e termina: a contagem volta do zero.
+    // A resposta comeca e termina: a contagem de inatividade comeca agora.
     act(() => {
       handlers.onAssistantText?.('A previsao e de sol.', false);
       handlers.onAssistantText?.('A previsao e de sol.', true);
     });
 
-    // Conversa iniciada: silencio NAO fecha mais (tolerancia fica com o player).
+    // 15s sem interacao depois da resposta: fecha.
     await act(async () => {
-      vi.advanceTimersByTime(30000);
+      vi.advanceTimersByTime(16000);
       await Promise.resolve();
     });
-    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
     vi.useRealTimers();
   });
 
@@ -405,7 +405,7 @@ describe('IA Eletromidia App', () => {
     });
 
     await act(async () => {
-      vi.advanceTimersByTime(11000);
+      vi.advanceTimersByTime(16000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
@@ -517,16 +517,16 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A fala acabou: com a conversa iniciada o app nao fecha por silencio.
+    // A fala acabou: 15s sem interacao depois do fim do audio fecha.
     act(() => {
       handlers.onAssistantSpeech?.(false);
     });
 
     await act(async () => {
-      vi.advanceTimersByTime(30000);
+      vi.advanceTimersByTime(16000);
       await Promise.resolve();
     });
-    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
     vi.useRealTimers();
   });
 
@@ -579,12 +579,12 @@ describe('IA Eletromidia App', () => {
 
     // Ainda sem fala do morador: 10s de inatividade fecha e loga a decisao.
     await act(async () => {
-      vi.advanceTimersByTime(11000);
+      vi.advanceTimersByTime(16000);
       await Promise.resolve();
     });
 
     expect(logSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/\[ia\] fechando por inatividade \(ninguem falou\): idleMs=\d+ aguardandoResposta=/)
+      expect.stringMatching(/\[ia\] fechando por inatividade: idleMs=\d+ aguardandoResposta=/)
     );
 
     logSpy.mockRestore();
