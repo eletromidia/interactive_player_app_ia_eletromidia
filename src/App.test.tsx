@@ -228,49 +228,118 @@ describe('IA Eletromidia App', () => {
   });
 
   test('no mub de rua, fecha a janela quando a IA encerra a conversa', async () => {
+    vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
-    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
     act(() => {
       handlers.onEndRequested?.('llm');
     });
 
-    await waitFor(() => {
-      expect(stopMock).toHaveBeenCalled();
+    // Da tempo para a despedida falada terminar antes de fechar.
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
     });
+
+    expect(stopMock).toHaveBeenCalled();
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
     expect(analytics.send).toHaveBeenCalledWith(
       'conversation_end',
       expect.objectContaining({ reason: 'llm-end' }),
     );
+    vi.useRealTimers();
   });
 
   test('no container, a IA encerrar a conversa volta ao convite sem fechar janela', async () => {
+    vi.useFakeTimers();
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
-    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
     act(() => {
       handlers.onEndRequested?.('llm');
     });
 
+    // Ainda em conversa durante a despedida falada.
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
+    });
+
     expect(stopMock).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   test('no mub de rua, fecha quando o morador pede para encerrar por voz', async () => {
+    vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
-    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
     act(() => {
       handlers.onUserTranscript?.('Pode encerrar a conversa, obrigado pelo atendimento', true);
     });
 
+    // Nao fecha na hora: a IA ainda fala a despedida.
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
+    });
+
     expect(stopMock).toHaveBeenCalled();
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
+    vi.useRealTimers();
+  });
+
+  test('morador voltou a falar durante a espera de 3s: encerramento cancelado', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    act(() => {
+      handlers.onUserTranscript?.('tchau', true);
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    act(() => {
+      handlers.onUserTranscript?.('espera, tenho mais uma pergunta', false);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+      await Promise.resolve();
+    });
+
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   test('nao fecha com agradecimento simples no meio da conversa', async () => {

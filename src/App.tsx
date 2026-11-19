@@ -20,6 +20,8 @@ const INACTIVITY_TIMEOUT_MS = 20000;
 // MUB de rua (janela secundaria, sem touch): 10s sem atividade fecha o app.
 const STREET_INACTIVITY_TIMEOUT_MS = 10000;
 const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
+/** Espera a despedida falada da IA terminar antes de fechar a janela. */
+const END_CONVERSATION_DELAY_MS = 3000;
 
 /**
  * Fallback deterministico para encerrar a conversa: frases explicitas de
@@ -251,6 +253,29 @@ export default function App() {
     [analytics, environment, resetConversation],
   );
 
+  /**
+   * Encerramento agendado: espera a despedida falada da IA terminar (~3s)
+   * antes de fechar. Se o morador voltar a falar nesse intervalo, cancela.
+   */
+  const pendingEndTimeoutRef = useRef<number | null>(null);
+
+  const scheduleEnd = useCallback(
+    (delayMs: number) => {
+      if (pendingEndTimeoutRef.current !== null) return;
+      pendingEndTimeoutRef.current = window.setTimeout(() => {
+        pendingEndTimeoutRef.current = null;
+        endConversation('llm');
+      }, delayMs);
+    },
+    [endConversation],
+  );
+
+  const cancelScheduledEnd = useCallback(() => {
+    if (pendingEndTimeoutRef.current === null) return;
+    window.clearTimeout(pendingEndTimeoutRef.current);
+    pendingEndTimeoutRef.current = null;
+  }, []);
+
   const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
 
   const upsertTranscript = useCallback((role: ChatRole, text: string, final: boolean) => {
@@ -308,9 +333,12 @@ export default function App() {
         onUserTranscript: (text, final) => {
           lastActivityRef.current = Date.now();
           if (final && END_CONVERSATION_PHRASE_RE.test(text)) {
-            endConversation('llm');
+            scheduleEnd(END_CONVERSATION_DELAY_MS);
+            upsertTranscript('user', text, final);
             return;
           }
+          // Morador voltou a falar: encerramento agendado (se houver) cai.
+          cancelScheduledEnd();
           upsertTranscript('user', text, final);
         },
         onAssistantText: (text, final) => {
@@ -322,7 +350,8 @@ export default function App() {
         },
         onEndRequested: () => {
           lastActivityRef.current = Date.now();
-          endConversation('llm');
+          // Espera a despedida falada terminar antes de fechar.
+          scheduleEnd(END_CONVERSATION_DELAY_MS);
         },
         },
         { hudBottomPx: Number.parseFloat(bottomPadding) || 0, instructions: locationInstructionsRef.current || undefined },
@@ -347,7 +376,7 @@ export default function App() {
       pushMessage({ role: 'assistant', content: message });
       analytics.send('error', { phase: 'start', reason: 'start' });
     }
-  }, [analytics, bottomPadding, endConversation, pushMessage, upsertTranscript]);
+  }, [analytics, bottomPadding, cancelScheduledEnd, endConversation, pushMessage, scheduleEnd, upsertTranscript]);
 
   // Contexto de localizacao (dados_predio.xml) para o prompt da IA. Busca uma
   // vez, nunca bloqueia a conversa por mais de 2s e falha em silencio.

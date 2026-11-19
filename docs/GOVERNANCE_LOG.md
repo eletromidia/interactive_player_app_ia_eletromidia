@@ -92,3 +92,11 @@
 - Player (repo elemidia_v4/player, nao commitado): `getExternalJavascript` aplica layout/scale SO com rotacao; sem rotacao o app preenche 100vw/100vh (nova suite 3/3) — corrigia distorcao no monitor horizontal com layout vertical do MUB.
 - Risks: regex de despedida pode fechar em "tchau" dito de passagem (aceito: encerramento e o pedido do morador); localizacao falha em silencio (prompt sem contexto, conversa segue); dados_predio do painel em producao define o contexto real.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Encerramento espera a despedida falada (3s)
+
+- Goal: pedir para encerrar nao pode cortar a fala de despedida da IA; ~3s de espera antes de fechar, cancelavel se o morador voltar a falar.
+- Files changed: `src/App.tsx` (scheduleEnd/cancelScheduledEnd; paths tool e frase de voz usam o delay), `src/App.test.tsx`.
+- Tests run: `npm test` 42/42; `npm run build` ok (`index-CtgLgH9m.js`), publicado na pasta da hash (200).
+- Risks: se a IA demorar mais de 3s para terminar a despedida, ainda corta no fim (constante `END_CONVERSATION_DELAY_MS`).
+- Status: Concluido; branch `feat/mub-rua`.
