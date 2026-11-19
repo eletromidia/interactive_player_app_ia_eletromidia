@@ -97,6 +97,6 @@
 
 - Goal: pedir para encerrar nao pode cortar a fala de despedida da IA; ~3s de espera antes de fechar, cancelavel se o morador voltar a falar.
 - Files changed: `src/App.tsx` (scheduleEnd/cancelScheduledEnd; paths tool e frase de voz usam o delay), `src/App.test.tsx`.
-- Tests run: `npm test` 42/42; `npm run build` ok (`index-CtgLgH9m.js`), publicado na pasta da hash (200).
+- Tests run: `npm test` 42/42; `npm run build` ok (`index-D6uf6fK2.js`), publicado na pasta da hash (200).
 - Risks: se a IA demorar mais de 3s para terminar a despedida, ainda corta no fim (constante `END_CONVERSATION_DELAY_MS`).
 - Status: Concluido; branch `feat/mub-rua`.
