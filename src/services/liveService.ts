@@ -583,7 +583,10 @@ export async function startLiveSession(
           handlers.onEndRequested?.('llm');
         }
         break;
-      case 'response.done': {
+      case 'response.done':
+      case 'response.completed':
+      case 'response.failed':
+      case 'response.incomplete': {
         const output = Array.isArray(payload.output) ? payload.output : [];
         if (output.some((item) => isEndConversationCall(item))) {
           handlers.onEndRequested?.('llm');
@@ -663,6 +666,15 @@ export async function startLiveSession(
         send('error', { phase: 'session', reason: event.error?.message ?? 'erro na sessão de voz' });
         break;
       default:
+        // Eventos nao tratados aparecem no log (app_console no player) para
+        // diagnosticar a API sem adivinhar nomes. Deltas ficam de fora (ruido).
+        if (
+          typeof type === 'string' &&
+          !type.endsWith('.delta') &&
+          !type.endsWith('_transcript')
+        ) {
+          console.info(`[ia:evento nao tratado] ${type}`);
+        }
         break;
     }
   };

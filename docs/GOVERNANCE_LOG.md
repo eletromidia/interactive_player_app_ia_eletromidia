@@ -168,3 +168,12 @@
 - Tests run: `npm test` 51/51 (teste novo: preambulo + 40s de verificacao sem fechar); `npm run build` ok, publicado na pasta da hash (200).
 - Risks: se o evento response.done nao vier (API fora do padrao), a espera segura por ate 120s — nunca corta resposta em andamento.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Fim de resposta tambem em response.completed (API live/delegation)
+
+- Goal: liberar a espera da IA no fim real da resposta; a API live + delegation nao emite response.done.
+- Context (logs 17:02-17:03): ultima atividade 17:02:17, fechamento 17:03:49 com aguardandoResposta=true — a guarda segurou 120s porque response.done nunca chegou; o player guardrail nao agiu (keepalive renovando durante a espera).
+- Files changed: `src/services/liveService.ts` (response.completed + response.failed/incomplete liberam onResponseDone; eventos nao tratados agora aparecem no log como [ia:evento nao tratado] para diagnosticar nomes reais), `src/services/liveService.test.ts`.
+- Tests run: `npm test` 52/52; `npm run build` ok, publicado na pasta da hash (200).
+- Risks: se o fim vier com outro nome, o log app_console mostra o nome exato na proxima interacao; a guarda de 120s continua como teto.
+- Status: Concluido; branch `feat/mub-rua`.

@@ -209,4 +209,18 @@ describe('liveService metricas', () => {
     });
     expect(onEndRequested).toHaveBeenCalledTimes(2);
   });
+
+  it('avisa o fim da resposta tanto em response.done quanto em response.completed', async () => {
+    const onResponseDone = vi.fn();
+    await startLiveSession({ onResponseDone });
+
+    const send = (message: unknown) => channel.onmessage?.({ data: JSON.stringify(message) });
+
+    send({ type: 'response.done' });
+    expect(onResponseDone).toHaveBeenCalledTimes(1);
+
+    // A API live + delegation entrega o fim como response.completed.
+    send({ type: 'response.completed' });
+    expect(onResponseDone).toHaveBeenCalledTimes(2);
+  });
 });
