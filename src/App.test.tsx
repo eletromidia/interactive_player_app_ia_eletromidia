@@ -476,4 +476,63 @@ describe('IA Eletromidia App', () => {
       }),
     );
   });
+
+  test('no mub de rua nao reserva padding de sidebar do container', () => {
+    window.localStorage.setItem('player.sidebarWidthPx', '300');
+
+    setScreenParam('mub-rua');
+    const { container: street } = renderApp();
+    const streetApp = street.querySelector('.ia-app') as HTMLElement;
+    expect(streetApp.style.paddingRight).toBe('0px');
+
+    setScreenParam('container');
+    const { container: withSidebar } = renderApp();
+    const containerApp = withSidebar.querySelector('.ia-app') as HTMLElement;
+    expect(containerApp.style.paddingRight).toBe('300px');
+
+    window.localStorage.removeItem('player.sidebarWidthPx');
+  });
+
+  test('decisoes de encerramento e inatividade geram logs analitaveis', async () => {
+    const logSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Frase de encerramento loga a palavra casada (sem o conteudo da fala).
+    act(() => {
+      handlers.onUserTranscript?.('pode encerrar a conversa', true);
+    });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringMatching(/\[ia\] encerramento agendado: frase casou/));
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
+    });
+
+    // Nova conversa: inatividade loga os dados da decisao.
+    act(() => {
+      handlers.onStatus?.('live');
+      handlers.onUserTranscript?.('boa noite', true);
+      handlers.onAssistantText?.('Boa noite!', true);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
+      await Promise.resolve();
+    });
+
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\[ia\] fechando por inatividade: idleMs=\d+ aguardandoResposta=/)
+    );
+
+    logSpy.mockRestore();
+    vi.useRealTimers();
+  });
 });

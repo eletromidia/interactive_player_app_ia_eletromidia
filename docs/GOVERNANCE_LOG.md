@@ -120,3 +120,13 @@
 - Player: `SecondaryWindowHost.close()` agora loga o motivo do fechamento (info, secondary_window) — diagnostico futuro; suite 7/7.
 - Risks: o modelo ainda pode chamar end_conversation erroneamente (prompt endurecido, mas sem garantia); regex nao cobre despedidas muito criativas — o 10s de inatividade cobre.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Logs de diagnostico e sem padding lateral no MUB
+
+- Goal: tornar visivel toda decisao de fechamento do app durante interacao; janela do MUB de rua sem reserva de sidebar (padding lateral).
+- Files changed: `src/App.tsx` (linhas `[ia]` no console: boot env+viewport, status, turno final, resposta final, encerramento agendado com a PALAVRA casada — nunca a fala completa — cancelamento, decisao de inatividade com idleMs/aguardandoResposta/phase; padding e hudBottomPx zerados fora do container), `src/App.test.tsx`.
+- Player: `SecondaryWindowHost.attachAppConsoleLog` engancha o console da janela e grava em `logs/app_console-*.txt` (formatos novo e legado do console-message); suite 8/8 com mock do logsRepository.
+- Tests run: `npm test` 47/47 (2 testes novos: padding por ambiente; log das decisoes); `npm run build` ok (`index-CJNPTZFp.js`), publicado na pasta da hash (200).
+- Diagnostico do proximo fechamento: `logs/app_console-*.txt` mostra a linha do app e `logs/secondary_window-*.txt` mostra `motivo:` do close.
+- Risks: volume de logs baixo (so decisoes); fala do morador nunca e logada (privacidade).
+- Status: Concluido; branch `feat/mub-rua`.

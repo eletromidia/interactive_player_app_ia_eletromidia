@@ -129,6 +129,15 @@ export default function App() {
     analytics.send('user_start', { at: new Date().toISOString(), app: 'ia' });
   }, [analytics]);
 
+  // Toda decisao relevante passa pelo console: o player engancha o console da
+  // janela e grava em logs/app_console-*.txt (ver SecondaryWindowHost).
+  useEffect(() => {
+    console.info(
+      `[ia] boot env=${environment} viewport=${window.innerWidth}x${window.innerHeight}` +
+        ` autostart=${environment === 'mub-rua' ? 'sim' : 'nao'}`
+    );
+  }, [environment]);
+
   useEffect(() => {
     const updatePadding = () => {
       setSidebarPadding(readPlayerSidebarPadding());
@@ -234,6 +243,7 @@ export default function App() {
   // no container (elevador) devolve o convite.
   const endConversation = useCallback(
     (origin: 'inactivity' | 'llm') => {
+      console.info(`[ia] encerrando conversa: origem=${origin}`);
       console.info(
         origin === 'inactivity'
           ? '[App] 10s sem atividade no MUB de rua: fechando a janela.'
@@ -279,6 +289,7 @@ export default function App() {
     if (pendingEndTimeoutRef.current === null) return;
     window.clearTimeout(pendingEndTimeoutRef.current);
     pendingEndTimeoutRef.current = null;
+    console.info('[ia] encerramento cancelado: morador voltou a falar');
   }, []);
 
   // Estados em que o fechamento por inatividade NUNCA pode disparar:
@@ -330,6 +341,7 @@ export default function App() {
       const session = await startLiveSession(
         {
         onStatus: (status, detail) => {
+          console.info(`[ia] status ${status}${detail ? ` (${detail})` : ''}`);
           if (status === 'live') {
             // Renova a atividade: a conexao em si pode levar alguns segundos.
             lastActivityRef.current = Date.now();
@@ -356,6 +368,9 @@ export default function App() {
         onUserTranscript: (text, final) => {
           lastActivityRef.current = Date.now();
           if (final && END_CONVERSATION_PHRASE_RE.test(text)) {
+            // Loga apenas a palavra casada, nunca a fala completa (privacidade).
+            const matched = text.match(END_CONVERSATION_PHRASE_RE)?.[0] ?? '';
+            console.info(`[ia] encerramento agendado: frase casou "${matched}"`);
             scheduleEnd(END_CONVERSATION_DELAY_MS);
             upsertTranscript('user', text, final);
             return;
@@ -365,6 +380,7 @@ export default function App() {
           if (final) {
             // Turno do morador completo: a resposta da IA fica pendente.
             awaitingResponseSinceRef.current = Date.now();
+            console.info('[ia] turno do morador completo: aguardando resposta');
           }
           upsertTranscript('user', text, final);
         },
@@ -372,6 +388,9 @@ export default function App() {
           lastActivityRef.current = Date.now();
           // A resposta comecou a chegar: sai do estado de espera.
           awaitingResponseSinceRef.current = null;
+          if (final) {
+            console.info('[ia] resposta final da IA recebida');
+          }
           upsertTranscript('assistant', text, final);
         },
         onMetrics: (event, props) => {
@@ -383,7 +402,7 @@ export default function App() {
           scheduleEnd(END_CONVERSATION_DELAY_MS);
         },
         },
-        { hudBottomPx: Number.parseFloat(bottomPadding) || 0, instructions: locationInstructionsRef.current || undefined },
+        { hudBottomPx: environment === 'container' ? Number.parseFloat(bottomPadding) || 0 : 0, instructions: locationInstructionsRef.current || undefined },
       );
 
       sessionRef.current = session;
@@ -462,6 +481,11 @@ export default function App() {
 
       if (environment === 'mub-rua') {
         if (!waitingForSystem && idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
+          console.info(
+            `[ia] fechando por inatividade: idleMs=${idleMs}` +
+              ` aguardandoResposta=${awaitingResponseSinceRef.current !== null}` +
+              ` phase=${phase}`
+          );
           endConversation('inactivity');
         }
         return;
@@ -486,7 +510,12 @@ export default function App() {
   return (
     <main
       className="ia-app"
-      style={{ paddingRight: sidebarPadding, paddingBottom: bottomPadding }}
+      style={{
+        // Reserva de sidebar/barra de servico e contrato do container
+        // (elevador/totem). Na janela do MUB de rua nao existe sidebar.
+        paddingRight: environment === 'container' ? sidebarPadding : '0px',
+        paddingBottom: environment === 'container' ? bottomPadding : '0px',
+      }}
     >
       {!started ? (
         <section className="ia-start" aria-label={AI_APP_NAME}>
