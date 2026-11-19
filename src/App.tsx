@@ -22,6 +22,11 @@ const STREET_INACTIVITY_TIMEOUT_MS = 10000;
 const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
 /** Espera a despedida falada da IA terminar antes de fechar a janela. */
 const END_CONVERSATION_DELAY_MS = 3000;
+/**
+ * Resposta pendente por mais que isso volta a contar inatividade — cobre o
+ * caso da delegacao morrer sem devolver resposta (web_search travado).
+ */
+const AWAITING_RESPONSE_MAX_MS = 60000;
 
 /**
  * Fallback deterministico para encerrar a conversa: frases explicitas de
@@ -276,6 +281,22 @@ export default function App() {
     pendingEndTimeoutRef.current = null;
   }, []);
 
+  // Estados em que o fechamento por inatividade NUNCA pode disparar:
+  // a conexao da sessao subindo e a resposta da IA pendente (a delegacao
+  // com web_search demora bem mais que o timeout).
+  const awaitingResponseSinceRef = useRef<number | null>(null);
+
+  const isWaitingForSystem = useCallback((): boolean => {
+    if (phase === 'connecting') {
+      return true;
+    }
+    const since = awaitingResponseSinceRef.current;
+    if (since === null) {
+      return false;
+    }
+    return Date.now() - since < AWAITING_RESPONSE_MAX_MS;
+  }, [phase]);
+
   const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
 
   const upsertTranscript = useCallback((role: ChatRole, text: string, final: boolean) => {
@@ -317,10 +338,12 @@ export default function App() {
           }
 
           if (status === 'closed') {
+            awaitingResponseSinceRef.current = null;
             setPhase('idle');
           }
 
           if (status === 'error') {
+            awaitingResponseSinceRef.current = null;
             setConnection('offline');
             setPhase('idle');
             pushMessage({
@@ -339,10 +362,16 @@ export default function App() {
           }
           // Morador voltou a falar: encerramento agendado (se houver) cai.
           cancelScheduledEnd();
+          if (final) {
+            // Turno do morador completo: a resposta da IA fica pendente.
+            awaitingResponseSinceRef.current = Date.now();
+          }
           upsertTranscript('user', text, final);
         },
         onAssistantText: (text, final) => {
           lastActivityRef.current = Date.now();
+          // A resposta comecou a chegar: sai do estado de espera.
+          awaitingResponseSinceRef.current = null;
           upsertTranscript('assistant', text, final);
         },
         onMetrics: (event, props) => {
@@ -358,8 +387,8 @@ export default function App() {
       );
 
       sessionRef.current = session;
-      setPhase('live');
-      setConnection('live');
+      // 'live' chega via onStatus quando o WebRTC de fato conecta
+      // (liveService). Setar aqui mascararia a espera da conexao.
     } catch (error) {
       sessionRef.current = null;
       setPhase('idle');
@@ -428,15 +457,17 @@ export default function App() {
 
     const interval = window.setInterval(() => {
       const idleMs = Date.now() - lastActivityRef.current;
+      // Durante conexao ou espera de resposta a inatividade nunca fecha.
+      const waitingForSystem = isWaitingForSystem();
 
       if (environment === 'mub-rua') {
-        if (idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
+        if (!waitingForSystem && idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
           endConversation('inactivity');
         }
         return;
       }
 
-      if (idleMs >= INACTIVITY_TIMEOUT_MS) {
+      if (!waitingForSystem && idleMs >= INACTIVITY_TIMEOUT_MS) {
         console.info('[App] 20s sem interacao: limpando a conversa.');
         resetConversation();
       }
@@ -447,7 +478,7 @@ export default function App() {
       document.removeEventListener('keydown', touch, true);
       window.clearInterval(interval);
     };
-  }, [endConversation, environment, resetConversation, started]);
+  }, [endConversation, environment, isWaitingForSystem, resetConversation, started]);
 
   const isLive = phase === 'live';
   const micLabel = isLive ? 'Encerrar conversa' : 'Falar com a IA Eletromidia';

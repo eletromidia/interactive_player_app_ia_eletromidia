@@ -100,3 +100,13 @@
 - Tests run: `npm test` 42/42; `npm run build` ok (`index-D6uf6fK2.js`), publicado na pasta da hash (200).
 - Risks: se a IA demorar mais de 3s para terminar a despedida, ainda corta no fim (constante `END_CONVERSATION_DELAY_MS`).
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Inatividade nunca fecha durante espera da IA
+
+- Goal: resposta lenta da IA (delegacao com web_search) ou conexao lenta nao podem ser interrompidas pelo fechamento por inatividade.
+- Context: morador pediu uma informacao, a IA demorou e o timer de 10s fechou a conversa antes do resultado.
+- Files changed: `src/App.tsx` (estado de espera: `awaitingResponseSinceRef` entre o turno final do morador e o primeiro texto da IA; guarda `phase === 'connecting'`; removido o set otimista de `phase='live'` — 'live' vem de onStatus quando o WebRTC conecta; limite de 60s cobre delegacao morta), `src/App.test.tsx`.
+- Tests run: `npm test` 44/44 (2 testes novos: espera de 30s sem resposta e conexao de 12s); `npm run build` ok (`index-D0_l-n2M.js`), publicado na pasta da hash (200).
+- Contexto externo: o "app em 1/4 da tela" era o `<redimensionar>` ativo no system.xml (janela 540x960 = 1/4 da tela vertical) — desativado no system.xml local; registro definitivo no painel.
+- Risks: resposta que nunca chega deixa a conversa aberta por ate ~70s (60 de guarda + 10 de inatividade) antes de fechar — aceitavel frente a cortar resposta em andamento.
+- Status: Concluido; branch `feat/mub-rua`.

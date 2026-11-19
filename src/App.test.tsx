@@ -342,6 +342,81 @@ describe('IA Eletromidia App', () => {
     vi.useRealTimers();
   });
 
+  test('nao fecha enquanto a IA demora para responder', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Morador terminou a pergunta: a resposta fica pendente.
+    act(() => {
+      handlers.onUserTranscript?.('qual a previsao do tempo em sao paulo', true);
+    });
+
+    // 30s sem resposta da IA (web_search lento): nada fecha.
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // A resposta comeca e termina: a contagem volta do zero.
+    act(() => {
+      handlers.onAssistantText?.('A previsao e de sol.', false);
+      handlers.onAssistantText?.('A previsao e de sol.', true);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(9000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
+  test('nao fecha enquanto a conexao da sessao sobe devagar', async () => {
+    vi.useFakeTimers();
+    startLiveMock.mockImplementationOnce(async (nextHandlers = {}) => {
+      // Sem onStatus('live'): a sessao fica conectando.
+      handlers = nextHandlers;
+      return { stop: stopMock };
+    });
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(12000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // Conexao estabelecida: a contagem comeca de agora.
+    act(() => {
+      handlers.onStatus?.('live');
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
   test('nao fecha com agradecimento simples no meio da conversa', async () => {
     setScreenParam('mub-rua');
     renderApp();
