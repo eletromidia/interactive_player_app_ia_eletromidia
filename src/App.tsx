@@ -23,6 +23,11 @@ const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
 /** Espera a despedida falada da IA terminar antes de fechar a janela. */
 const END_CONVERSATION_DELAY_MS = 3000;
 /**
+ * Sem atividade por mais que isso o app para de renovar o guardrail de 60s do
+ * player — depois de uma conversa, e o player que decide quando recolher.
+ */
+const KEEPALIVE_ACTIVITY_WINDOW_MS = 15000;
+/**
  * Resposta pendente por mais que isso volta a contar inatividade — cobre o
  * caso da delegacao morrer sem devolver resposta (web_search travado).
  */
@@ -194,15 +199,19 @@ export default function App() {
     };
   }, [holding]);
 
-  // MUB de rua: enquanto a conversa esta ativa, renova o guardrail de
-  // inatividade da janela secundaria do player — sem toque, o player fecharia
-  // a janela no meio de uma conversa so de voz.
+  // MUB de rua: renova o guardrail de inatividade da janela secundaria do
+  // player enquanto houver atividade de conversa. Sem atividade recente o app
+  // para de renovar de proposito: o guardrail de 60s do player recolhe a
+  // janela de quem saiu do abrigo — e nao corta pausas normais de conversa.
   useEffect(() => {
     if (environment !== 'mub-rua' || !holding) {
       return;
     }
 
     const resetPlayerIdle = () => {
+      if (Date.now() - lastActivityRef.current > KEEPALIVE_ACTIVITY_WINDOW_MS) {
+        return;
+      }
       getSecondaryWindowBridge()?.ipcRenderer?.sendMessage?.(
         PLAYER_IDLE_RESET_CHANNEL,
         [],
@@ -297,6 +306,11 @@ export default function App() {
   // com web_search demora bem mais que o timeout).
   const awaitingResponseSinceRef = useRef<number | null>(null);
 
+  // Depois que o morador fala, silencio NAO fecha o app: pausas de >10s sao
+  // normais numa conversa. A tolerancia passa a ser o guardrail de 60s do
+  // player (o keepalive abaixo para de renovar sem atividade).
+  const hasUserSpokenRef = useRef(false);
+
   const isWaitingForSystem = useCallback((): boolean => {
     if (phase === 'connecting') {
       return true;
@@ -367,6 +381,9 @@ export default function App() {
         },
         onUserTranscript: (text, final) => {
           lastActivityRef.current = Date.now();
+          if (final) {
+            hasUserSpokenRef.current = true;
+          }
           if (final && END_CONVERSATION_PHRASE_RE.test(text)) {
             // Loga apenas a palavra casada, nunca a fala completa (privacidade).
             const matched = text.match(END_CONVERSATION_PHRASE_RE)?.[0] ?? '';
@@ -490,9 +507,13 @@ export default function App() {
       const waitingForSystem = isWaitingForSystem();
 
       if (environment === 'mub-rua') {
-        if (!waitingForSystem && idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
+        if (
+          !hasUserSpokenRef.current &&
+          !waitingForSystem &&
+          idleMs >= STREET_INACTIVITY_TIMEOUT_MS
+        ) {
           console.info(
-            `[ia] fechando por inatividade: idleMs=${idleMs}` +
+            `[ia] fechando por inatividade (ninguem falou): idleMs=${idleMs}` +
               ` aguardandoResposta=${awaitingResponseSinceRef.current !== null}` +
               ` phase=${phase}`
           );

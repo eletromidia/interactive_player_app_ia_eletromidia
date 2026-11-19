@@ -370,17 +370,12 @@ describe('IA Eletromidia App', () => {
       handlers.onAssistantText?.('A previsao e de sol.', true);
     });
 
+    // Conversa iniciada: silencio NAO fecha mais (tolerancia fica com o player).
     await act(async () => {
-      vi.advanceTimersByTime(9000);
+      vi.advanceTimersByTime(30000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
-
-    await act(async () => {
-      vi.advanceTimersByTime(2000);
-      await Promise.resolve();
-    });
-    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
     vi.useRealTimers();
   });
 
@@ -522,16 +517,51 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A fala acabou: a contagem comeca agora e fecha em 10s.
+    // A fala acabou: com a conversa iniciada o app nao fecha por silencio.
     act(() => {
       handlers.onAssistantSpeech?.(false);
     });
 
     await act(async () => {
-      vi.advanceTimersByTime(11000);
+      vi.advanceTimersByTime(30000);
       await Promise.resolve();
     });
-    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  test('para de renovar o guardrail do player apos 15s sem atividade', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Conversa com atividade: guardrail renovado.
+    act(() => {
+      handlers.onUserTranscript?.('oi', true);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10000);
+      await Promise.resolve();
+    });
+    const callsWithActivity = sendMessageMock.mock.calls.filter(
+      ([channel]) => channel === 'secondary-window:reset-idle',
+    ).length;
+    expect(callsWithActivity).toBeGreaterThan(0);
+
+    // Silencio prolongado: o app para de renovar e o player assume (60s).
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+      await Promise.resolve();
+    });
+    const callsAfterSilence = sendMessageMock.mock.calls.filter(
+      ([channel]) => channel === 'secondary-window:reset-idle',
+    ).length;
+    expect(callsAfterSilence).toBeLessThanOrEqual(callsWithActivity + 1);
     vi.useRealTimers();
   });
 
@@ -547,32 +577,40 @@ describe('IA Eletromidia App', () => {
     });
     expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
-    // Frase de encerramento loga a palavra casada (sem o conteudo da fala).
-    act(() => {
-      handlers.onUserTranscript?.('pode encerrar a conversa', true);
-    });
-    expect(logSpy).toHaveBeenCalledWith(expect.stringMatching(/\[ia\] encerramento agendado: frase casou/));
-
-    await act(async () => {
-      vi.advanceTimersByTime(3000);
-      await Promise.resolve();
-    });
-
-    // Nova conversa: inatividade loga os dados da decisao.
-    act(() => {
-      handlers.onStatus?.('live');
-      handlers.onUserTranscript?.('boa noite', true);
-      handlers.onAssistantText?.('Boa noite!', true);
-    });
-
+    // Ainda sem fala do morador: 10s de inatividade fecha e loga a decisao.
     await act(async () => {
       vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
 
     expect(logSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/\[ia\] fechando por inatividade: idleMs=\d+ aguardandoResposta=/)
+      expect.stringMatching(/\[ia\] fechando por inatividade \(ninguem falou\): idleMs=\d+ aguardandoResposta=/)
     );
+
+    logSpy.mockRestore();
+    vi.useRealTimers();
+  });
+
+  test('encerramento por frase loga a palavra casada sem o conteudo da fala', async () => {
+    const logSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    act(() => {
+      handlers.onUserTranscript?.('pode encerrar a conversa', true);
+    });
+
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\[ia\] encerramento agendado: frase casou/)
+    );
+    expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('pode encerrar a conversa'));
 
     logSpy.mockRestore();
     vi.useRealTimers();

@@ -140,3 +140,13 @@
 - Player (nao commitado): checkWindowSize passou a respeitar `<redimensionar><ativar>` — o monitor forcava 540x960 mesmo com ativar=0 (causa real do "app em 1/4 da tela", vista nos logs window_size 16:00/16:05); suite 3/3.
 - Risks: ambiente sem AudioContext (jsdom) nao emite o sinal — comporta como antes (corta no pior caso); microfone ecoando no stream remoto nao afeta (o medidor le o stream da IA, nao o microfone).
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Silencio nao fecha conversa iniciada (regra definitiva)
+
+- Goal: encerrar de vez o fechamento de 10s no meio de uma conversa humana — pausas de >10s para pensar sao normais.
+- Context (logs 16:12): 5 trocas seguidas entre 16:11:51 e 16:12:44; ultima resposta terminou 16:12:44 e o app fechou 16:12:53 (idleMs=10191) com o morador apenas pensando.
+- Regra nova: 10s de inatividade fecham SO quando o morador nunca falou (abriu e ninguem engajou). Conversa iniciada -> o app nao fecha por silencio; o keepalive para de renovar o guardrail de 60s do player apos 15s sem atividade, e o player recolhe a janela de quem saiu. Pedido explicito de encerrar continua fechando em 3s.
+- Files changed: `src/App.tsx` (`hasUserSpokenRef`, keepalive com `KEEPALIVE_ACTIVITY_WINDOW_MS`), `src/App.test.tsx` (50 testes).
+- Tests run: `npm test` 50/50; `npm run build` ok, publicado na pasta da hash (200).
+- Risks: janela abandonada no meio de conversa fica ate ~60s (guardrail do player) — comportamento intencional.
+- Status: Concluido; branch `feat/mub-rua`.
