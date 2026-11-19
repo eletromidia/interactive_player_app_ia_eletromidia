@@ -159,3 +159,12 @@
 - Tests run: `npm test` 50/50; `npm run build` ok, publicado na pasta da hash (200).
 - Risks: pausa de >15s apos a ultima resposta fecha — e a regra definida; audio em andamento e resposta pendente continuam contando como atividade.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Espera de resposta vai ate o response.done (preambulo nao libera inatividade)
+
+- Goal: quando a IA avisa que vai verificar algo ("vou verificar...") e a verificacao demora, o app NUNCA pode fechar por inatividade.
+- Context: a guarda de resposta pendente era liberada no PRIMEIRO texto da IA — um preambulo liberava e o timer de 15s fechava durante a delegacao.
+- Files changed: `src/services/liveService.ts` (onResponseDone em response.done), `src/App.tsx` (texto nao libera mais a espera; response.done libera; AWAITING_RESPONSE_MAX_MS 60s -> 120s; keepalive do player tambem renova durante espera/conexao; isWaitingForSystem movido para cima), `src/App.test.tsx`.
+- Tests run: `npm test` 51/51 (teste novo: preambulo + 40s de verificacao sem fechar); `npm run build` ok, publicado na pasta da hash (200).
+- Risks: se o evento response.done nao vier (API fora do padrao), a espera segura por ate 120s — nunca corta resposta em andamento.
+- Status: Concluido; branch `feat/mub-rua`.

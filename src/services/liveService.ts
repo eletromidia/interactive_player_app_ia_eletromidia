@@ -23,6 +23,8 @@ export interface LiveHandlers {
   onAssistantText?: (text: string, final: boolean) => void;
   /** O modelo encerrou a conversa (tool end_conversation) — o app fecha. */
   onEndRequested?: (source: 'llm') => void;
+  /** A resposta da IA terminou de verdade (response.done), inclusive delegacao. */
+  onResponseDone?: () => void;
   /**
    * O audio da IA esta (ou parou de) tocar — o texto final chega ANTES do
    * fim da fala, e a inatividade nao pode cortar a resposta no meio.
@@ -586,6 +588,8 @@ export async function startLiveSession(
         if (output.some((item) => isEndConversationCall(item))) {
           handlers.onEndRequested?.('llm');
         }
+        // Fim real da resposta (inclui preambulos + delegacao concluida).
+        handlers.onResponseDone?.();
         break;
       }
       case 'session.input_transcript.delta':

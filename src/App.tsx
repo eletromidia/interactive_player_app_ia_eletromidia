@@ -33,7 +33,7 @@ const KEEPALIVE_ACTIVITY_WINDOW_MS = 15000;
  * Resposta pendente por mais que isso volta a contar inatividade — cobre o
  * caso da delegacao morrer sem devolver resposta (web_search travado).
  */
-const AWAITING_RESPONSE_MAX_MS = 60000;
+const AWAITING_RESPONSE_MAX_MS = 120000;
 
 /**
  * Fallback deterministico para encerrar a conversa: so com intencao REAL de
@@ -125,6 +125,23 @@ export default function App() {
   const sessionRef = useRef<LiveSession | null>(null);
   const streamingIdRef = useRef<string | null>(null);
 
+  // Estados em que o fechamento por inatividade NUNCA pode disparar:
+  // a conexao da sessao subindo e a resposta da IA pendente (a delegacao
+  // com web_search demora bem mais que o timeout).
+  const awaitingResponseSinceRef = useRef<number | null>(null);
+
+  const isWaitingForSystem = useCallback((): boolean => {
+    if (phase === 'connecting') {
+      return true;
+    }
+    const since = awaitingResponseSinceRef.current;
+    if (since === null) {
+      return false;
+    }
+    return Date.now() - since < AWAITING_RESPONSE_MAX_MS;
+  }, [phase]);
+
+
   useEffect(() => {
     if (hasTrackedPageViewRef.current) {
       return;
@@ -211,7 +228,11 @@ export default function App() {
     }
 
     const resetPlayerIdle = () => {
-      if (Date.now() - lastActivityRef.current > KEEPALIVE_ACTIVITY_WINDOW_MS) {
+      const recentActivity =
+        Date.now() - lastActivityRef.current <= KEEPALIVE_ACTIVITY_WINDOW_MS;
+      // Resposta/ conexao em andamento tambem contam: a IA pode estar
+      // verificando algo (delegacao) sem nenhum texto novo.
+      if (!recentActivity && !isWaitingForSystem()) {
         return;
       }
       getSecondaryWindowBridge()?.ipcRenderer?.sendMessage?.(
@@ -226,7 +247,7 @@ export default function App() {
     return () => {
       window.clearInterval(playerIdleKeepAlive);
     };
-  }, [environment, holding]);
+  }, [environment, holding, isWaitingForSystem]);
 
   const pushMessage = useCallback((message: Omit<ChatMessage, 'id'>) => {
     setMessages((current) => [...current, { id: nextMessageId(), ...message }]);
@@ -302,22 +323,6 @@ export default function App() {
     pendingEndTimeoutRef.current = null;
     console.info('[ia] encerramento cancelado: morador voltou a falar');
   }, []);
-
-  // Estados em que o fechamento por inatividade NUNCA pode disparar:
-  // a conexao da sessao subindo e a resposta da IA pendente (a delegacao
-  // com web_search demora bem mais que o timeout).
-  const awaitingResponseSinceRef = useRef<number | null>(null);
-
-  const isWaitingForSystem = useCallback((): boolean => {
-    if (phase === 'connecting') {
-      return true;
-    }
-    const since = awaitingResponseSinceRef.current;
-    if (since === null) {
-      return false;
-    }
-    return Date.now() - since < AWAITING_RESPONSE_MAX_MS;
-  }, [phase]);
 
   const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
 
@@ -397,12 +402,17 @@ export default function App() {
         },
         onAssistantText: (text, final) => {
           lastActivityRef.current = Date.now();
-          // A resposta comecou a chegar: sai do estado de espera.
-          awaitingResponseSinceRef.current = null;
           if (final) {
             console.info('[ia] resposta final da IA recebida');
           }
           upsertTranscript('assistant', text, final);
+        },
+        onResponseDone: () => {
+          // Fim real da resposta (response.done): so aqui a inatividade volta
+          // a contar — o texto pode ser um preambulo ("vou verificar...").
+          awaitingResponseSinceRef.current = null;
+          lastActivityRef.current = Date.now();
+          console.info('[ia] resposta concluida (response.done)');
         },
         onAssistantSpeech: (speaking) => {
           // O audio da resposta toca DEPOIS do texto final: enquanto ha som,

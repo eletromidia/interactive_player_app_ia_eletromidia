@@ -364,10 +364,11 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A resposta comeca e termina: a contagem de inatividade comeca agora.
+    // A resposta comeca, entrega o texto e conclui (response.done).
     act(() => {
       handlers.onAssistantText?.('A previsao e de sol.', false);
       handlers.onAssistantText?.('A previsao e de sol.', true);
+      handlers.onResponseDone?.();
     });
 
     // 15s sem interacao depois da resposta: fecha.
@@ -517,9 +518,10 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A fala acabou: 15s sem interacao depois do fim do audio fecha.
+    // A fala acabou e a resposta concluiu: 15s sem interacao fecham.
     act(() => {
       handlers.onAssistantSpeech?.(false);
+      handlers.onResponseDone?.();
     });
 
     await act(async () => {
@@ -543,6 +545,7 @@ describe('IA Eletromidia App', () => {
     // Conversa com atividade: guardrail renovado.
     act(() => {
       handlers.onUserTranscript?.('oi', true);
+      handlers.onResponseDone?.();
     });
     await act(async () => {
       vi.advanceTimersByTime(10000);
@@ -562,6 +565,47 @@ describe('IA Eletromidia App', () => {
       ([channel]) => channel === 'secondary-window:reset-idle',
     ).length;
     expect(callsAfterSilence).toBeLessThanOrEqual(callsWithActivity + 1);
+    vi.useRealTimers();
+  });
+
+  test('nao fecha enquanto o modelo avisa que vai verificar e demora', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Morador pede a informacao.
+    act(() => {
+      handlers.onUserTranscript?.('qual a previsao do tempo para amanha', true);
+    });
+
+    // A IA responde um preambulo ("vou verificar") e vai buscar o dado.
+    act(() => {
+      handlers.onAssistantText?.('Vou verificar isso para voce, um instante.', true);
+    });
+
+    // 40s de verificacao sem nada tocar: NADA pode fechar.
+    await act(async () => {
+      vi.advanceTimersByTime(40000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // A resposta de fato terminou.
+    act(() => {
+      handlers.onResponseDone?.();
+    });
+
+    // Agora a inatividade de 15s volta a valer.
+    await act(async () => {
+      vi.advanceTimersByTime(16000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
     vi.useRealTimers();
   });
 
