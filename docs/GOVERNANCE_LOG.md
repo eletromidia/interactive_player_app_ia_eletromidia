@@ -1,0 +1,65 @@
+# Governance Log
+
+## 2026-10-30 - Criação do app IA Eletromidia e integração no Player
+
+- Goal: novo app de conversa por IA para o Player Interativo, iniciado por toque central, com teclado do shell, proxy OpenAI-compatível e guardrails contra assuntos e palavras ofensivas.
+- Context read: `interactive_player_app_modelo` (base React/Vite, analytics, atividade e padding), `interactive_player_app_concierge/src/playerKeyboard.ts` (bridge do teclado), `interactive_player_apps_container/container-app/src/hooks/useVirtualKeyboard.ts` e `src/services/virtualKeyboard.ts` (contrato real de `KEYBOARD_SHOW/INPUT/OPENED/CLOSED`).
+- Files changed:
+  - `src/App.tsx`: convite central "Toque para conversar", chat, composer no topo, histórico local, estados de conexão e reset de conversa.
+  - `src/config/ai.ts`: prompt de sistema, recusa segura, URL/modelo do proxy, limite de 500 caracteres e modo demonstração.
+  - `src/guardrails.ts`: normalização sem acento, blocklist ofensiva, tópicos proibidos, prompt injection e validação da resposta do modelo.
+  - `src/services/aiService.ts`: `POST` no proxy OpenAI-compatível, parse de `choices[0].message.content`/`message` e fallback de demonstração.
+  - `src/playerKeyboard.ts`: `KEYBOARD_SHOW`, `KEYBOARD_HIDE`, `KEYBOARD_INPUT`, `KEYBOARD_OPENED`, `KEYBOARD_CLOSED` e `applyKeyboardKey`.
+  - `finetune/`: `README.md`, `system-prompt.md`, `dataset.example.jsonl`, `config.example.json`.
+  - `proxy/ai-proxy.mjs` e `proxy/README.md`: proxy de referência em Node.
+  - `README.md` e `src/README.md`: experiência, contratos, configuração, analytics e integração.
+- Tests run:
+  - `npm test`: 26/26 testes passando (guardrails, aiService, playerKeyboard, App, analytics, atividade).
+  - `npm run build`: compilado com sucesso.
+- Deploy local: build publicado em `cache/templates/0037f029c26bb30889c3b396407fd265`; ícone em `cache/informativos_imagens/a11ce0e0a11ce0e0a11ce0e0a11ce0e0.svg`; categoria `ia` (cod. `9900200`) adicionada em `cache/player_interativo_apps.local.xml`.
+- Bug encontrado e corrigido na validação ao vivo: o app enviava `maxLength: 500` no `KEYBOARD_SHOW`, mas o shell só aceita `maxLength` entre 1 e 64 e descartava o pedido inteiro — o teclado nunca abria. O pedido passou a não declarar `maxLength` (o shell não usa o campo) e o limite de 500 caracteres ficou só no app; o "Teclado aberto" agora depende do `KEYBOARD_OPENED` do shell.
+- Validation: no Container App ao vivo (1080x1920, shell `2165606a16c947ca2dd04dc0b403ab6c`), a categoria `IA` abriu o app, o toque em "Toque para conversar" abriu o teclado do shell, as teclas `o`/`l`/`a` chegaram ao app, o botão de enviar do teclado submeteu a mensagem, o teclado fechou e a resposta de demonstração apareceu; nenhum erro de console.
+- Risks: sem o proxy `/api/ia/chat` no backend o app opera em modo demonstração; o fine-tune real ainda não foi treinado; os guardrails locais são blocklist determinística e não cobrem variações semânticas; a área do app no shell tem 1161px de altura em 1920 e o teclado é overlay (só o campo no topo permanece visível durante a digitação).
+- Status: Concluído — app publicado, categoria integrada e fluxo validado ao vivo.
+
+## 2026-10-30 - App IA vira voz-only, sai dos destaques e o Concierge sai do player
+
+- Goal: o player é residencial, a IA não divide destaques com o Concierge, o Concierge não entra nesse player e o app passa a receber apenas comandos de voz (sem digitação).
+- Context read: `interactive_player_apps_container/container-app/src/services/VoiceInputService.ts` (stub), `elemidia_v4/player/src/main/server/modules/interactive/ContainerService.ts` (`interactive-voice-command` só abre app; `transcription` descartada), `docs/GOVERNANCE_LOG.md` do container (voz centralizada no service).
+- Files changed:
+  - `src/App.tsx`: removidos composer, input e todo o fluxo de teclado; novo botão de microfone com estados `idle`/`listening`/`processing`, limite de 15s por comando e recusa falada.
+  - `src/voiceCapture.ts` (novo): `getUserMedia` + `MediaRecorder`, `stop()` devolve o `Blob`, `cancel()` descarta; erro claro quando o navegador não captura áudio.
+  - `src/speech.ts` (novo): toca `audioUrl` do proxy quando existir, senão usa `speechSynthesis` em pt-BR.
+  - `src/services/aiService.ts`: novo `transcribeVoiceCommand` (`POST /api/ia/voice` com o áudio binário) e leitura opcional de `audioUrl` na resposta do chat.
+  - `src/config/ai.ts`: `resolveAiVoiceUrl()` (deriva `/voice` do proxy), frase de demonstração, limite de gravação e mensagem de microfone indisponível.
+  - `src/playerKeyboard.ts` e seu teste: removidos (não há mais teclado).
+  - `proxy/ai-proxy.mjs` e `proxy/README.md`: rota `/api/ia/voice` (mock ou STT via `AI_STT_URL`).
+  - `README.md`, `src/README.md`, `.env.example`: contratos de voz, TTS e permissões de microfone.
+  - `elemidia_v4/cache/player_interativo_apps.local.xml`: app `9900200` com `destaque/busca = 0` e ordem 5; bloco do Concierge (`2230647`) removido.
+- Tests run:
+  - `npm test`: 29/29 testes passando (inclui transcrição, TTS opcional, captura de áudio e fluxo por voz).
+  - `npm run build`: compilado com sucesso (`index-CTcL7BQI.js`).
+- Validation: app publicado (`18be2abb...`) validado em 1080x1161 com microfone fake do Chromium: sem `textbox`, gravação aberta no toque, envio no segundo toque, transcrição de demonstração, resposta exibida e falada, nenhum teclado do shell.
+- Risks: o contrato de voz ainda não existe no Container Service real — em produção o `/api/ia/voice` precisa de STT (ex.: whisper) e, para fala confiável no totem, TTS no proxy (`audioUrl`), porque o Chromium do kiosk pode não ter voz pt-BR instalada; o microfone precisa de permissão no iframe do shell.
+- Status: Concluído no app; integração do proxy de voz no backend pendente.
+
+## 2026-11-03 - Respiro e fonte maior no template da IA
+
+- Goal: mais padding no topo e no rodapé do template e fonte default cerca de 25-30% maior.
+- Files changed: `src/styles.css` apenas — `.ia-chat` de `28px 36px 22px` para `48px 36px 44px` (e `gap` 14→16), `.ia-start` de `48px` para `72px`, ajustes equivalentes no breakpoint de 620px, e todas as `font-size` multiplicadas por 1.28 (clamp do título `38-58px` → `49-74px`).
+- Tests run: `npm test` 29/29; `npm run build` ok (`index-CYZoyviN.css`).
+- Validation: build `2aa7daf4...` em 1080x1161 sem overflow (`scrollHeight` = `clientHeight` = 1161) e sem erro de console; título, bolhas e legenda legíveis com o novo tamanho.
+- Risks: textos longos do modelo ocupam mais altura; a área de mensagens já tem rolagem própria.
+- Status: Concluído e publicado.
+
+## 2026-11-03 - Container fora da lista de apps e categorias ignoráveis
+
+- Goal: o container aparecia como app no menu e o Concierge voltou junto com o manifesto base novo.
+- Context read: `cache/player_interativo_apps.xml` (base sincronizada: container `2228766`/`794176b6…`, concierge `2230647`), `cache/player_interativo_apps.local.xml` (overlay com container `2228800`/`2165606a…`), `util/build_player_interativo_apps.php` (`formatAppsByContainer` usa o primeiro container como shell e transforma o excedente em categoria).
+- Files changed:
+  - `cache/player_interativo_apps.local.xml`: removida a entrada duplicada do container (`cod 2228800`); o shell passa a ser o do manifesto base.
+  - `util/build_player_interativo_apps.php`: novo `getIgnoredPlayerInteractiveAppCategories()` lendo `cache/player_interativo_apps.ignore`; o container é excluído da regra para nunca sair do shell.
+  - `cache/player_interativo_apps.ignore` (novo): `concierge`.
+- Validation: endpoint retorna o container só como shell (`794176b6…`) e as categorias `announcements`, `contacts`, `weather`, `ia`, `games`, `sports`, `traffic`, `finances`, `horoscope` — sem `container` e sem `concierge`. App IA abre na nova shell `794176b6…` sem erros.
+- Risks: o Container Service do Player só relê o manifesto no poll de 5 min; a mudança aparece no menu após esse intervalo.
+- Status: Concluído.

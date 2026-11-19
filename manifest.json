@@ -1,0 +1,10 @@
+{
+  "id": "ia",
+  "name": "IA Eletromidia",
+  "category": "content",
+  "version": "0.1.0",
+  "url": "http://localhost/elemidia_v4/cache/apps/ia/",
+  "sidebarIcon": "http://localhost/elemidia_v4/cache/apps/ia/assets/icon.svg",
+  "activationWord": "IA Eletromidia",
+  "activationVariations": ["abrir ia", "abrir ia eletromidia", "conversar com a ia"]
+}

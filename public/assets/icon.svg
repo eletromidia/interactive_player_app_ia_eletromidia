@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="IA Eletromidia">
+  <defs>
+    <linearGradient id="ia-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8a3d"/>
+      <stop offset="0.55" stop-color="#ff4f00"/>
+      <stop offset="1" stop-color="#a92400"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="#111826"/>
+  <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#ia-bg)"/>
+  <path d="M64 24c1.4 20.3 15.3 34.2 35.6 35.6C79.3 61 65.4 74.9 64 95.2 62.6 74.9 48.7 61 28.4 59.6 48.7 58.2 62.6 44.3 64 24Z" fill="#fff"/>
+  <circle cx="94" cy="34" r="7" fill="#fff" opacity="0.88"/>
+</svg>

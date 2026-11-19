@@ -1,0 +1,148 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import App from './App';
+import { AI_MIC_UNAVAILABLE, AI_PROXY_UNAVAILABLE } from './config/ai';
+import { AnalyticsProvider } from './context/AnalyticsContext';
+import { startLiveSession, type LiveHandlers } from './services/liveService';
+import type { AnalyticsClient } from './types';
+
+vi.mock('./services/liveService', () => ({ startLiveSession: vi.fn() }));
+
+const startLiveMock = vi.mocked(startLiveSession);
+
+describe('IA Eletromidia App', () => {
+  let analytics: AnalyticsClient & { send: ReturnType<typeof vi.fn> };
+  let handlers: LiveHandlers;
+  let stopMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    analytics = { send: vi.fn() };
+    stopMock = vi.fn();
+    handlers = {};
+
+    startLiveMock.mockImplementation(async (nextHandlers = {}) => {
+      handlers = nextHandlers;
+      nextHandlers.onStatus?.('live');
+      return { stop: stopMock };
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  function renderApp() {
+    return render(
+      <AnalyticsProvider analytics={analytics}>
+        <App />
+      </AnalyticsProvider>,
+    );
+  }
+
+  test('comeca no convite central', () => {
+    renderApp();
+
+    expect(screen.getByRole('heading', { name: 'IA Eletromidia' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
+  });
+
+  test('nao oferece campo de texto', () => {
+    renderApp();
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  test('inicia a sessao de voz continua ao tocar', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+    expect(analytics.send).toHaveBeenCalledWith(
+      'user_start',
+      expect.objectContaining({ at: expect.any(String), app: 'ia' }),
+    );
+  });
+
+  test('mostra a transcricao do morador e a resposta da IA em streaming', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    handlers.onUserTranscript?.('Qual o horário da academia?', false);
+    handlers.onUserTranscript?.('Qual o horário da academia?', true);
+    handlers.onAssistantText?.('A academia funciona ', false);
+    handlers.onAssistantText?.('A academia funciona das 6h às 22h.', true);
+
+    await waitFor(() => {
+      expect(screen.getByText('Qual o horário da academia?')).toBeInTheDocument();
+      expect(screen.getByText('A academia funciona das 6h às 22h.')).toBeInTheDocument();
+    });
+  });
+
+  test('avisa quando o microfone nao esta disponivel', async () => {
+    startLiveMock.mockRejectedValueOnce(new Error('Permission denied'));
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(AI_MIC_UNAVAILABLE)).toBeInTheDocument();
+    });
+  });
+
+  test('avisa quando o proxy de voz nao responde', async () => {
+    startLiveMock.mockRejectedValueOnce(new Error('HTTP 503'));
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(AI_PROXY_UNAVAILABLE)).toBeInTheDocument();
+    });
+  });
+
+  test('encerra a sessao no botao do microfone', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    const stopButton = await screen.findByRole('button', { name: 'Encerrar conversa' });
+    fireEvent.click(stopButton);
+
+    expect(stopMock).toHaveBeenCalled();
+  });
+
+  test('volta ao convite central em nova conversa', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nova conversa' }));
+
+    expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
+    expect(stopMock).toHaveBeenCalled();
+  });
+
+  test('limpa a conversa e sai apos 20s sem interacao', async () => {
+    vi.useFakeTimers();
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(21000);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
+    expect(stopMock).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});

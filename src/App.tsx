@@ -1,0 +1,428 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  AI_APP_NAME,
+  AI_ERROR_REPLY,
+  AI_MIC_UNAVAILABLE,
+  AI_PROXY_UNAVAILABLE,
+  isAiMockMode,
+} from './config/ai';
+import { useAnalytics } from './context/AnalyticsContext';
+import { readPlayerBottomPadding, readPlayerSidebarPadding } from './playerLayout';
+import { startLiveSession, type LiveSession } from './services/liveService';
+
+const INACTIVITY_TIMEOUT_MS = 20000;
+
+type ChatRole = 'user' | 'assistant';
+type ConnectionState = 'live' | 'offline' | 'mock';
+type VoicePhase = 'idle' | 'connecting' | 'live';
+
+interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  streaming?: boolean;
+}
+
+let messageCounter = 0;
+
+function nextMessageId(): string {
+  messageCounter += 1;
+  return `ia-message-${Date.now()}-${messageCounter}`;
+}
+
+function SparkIcon() {
+  return (
+    <svg aria-hidden="true" className="ia-icon ia-icon--spark" viewBox="0 0 32 32">
+      <path d="M16 2c.6 7.1 6.9 13.4 14 14-7.1.6-13.4 6.9-14 14-.6-7.1-6.9-13.4-14-14C9.1 15.4 15.4 9.1 16 2Z" />
+    </svg>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg aria-hidden="true" className="ia-icon" viewBox="0 0 24 24">
+      <rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg aria-hidden="true" className="ia-icon" viewBox="0 0 24 24">
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function RestartIcon() {
+  return (
+    <svg aria-hidden="true" className="ia-icon" viewBox="0 0 24 24">
+      <path d="M4 11a8 8 0 1 1 2.3 6.1" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+      <path d="M4 5v6h6" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
+function connectionLabel(state: ConnectionState): string {
+  if (state === 'offline') return 'Sem conexão';
+  if (state === 'mock') return 'Modo demonstração';
+  return 'Ao vivo';
+}
+
+function voiceHint(phase: VoicePhase): string {
+  if (phase === 'connecting') return 'Conectando ao assistente...';
+  if (phase === 'live') return 'Pode falar — a conversa é contínua';
+  return 'Toque no microfone para falar';
+}
+
+export default function App() {
+  const analytics = useAnalytics();
+  const hasTrackedPageViewRef = useRef(false);
+  const [sidebarPadding, setSidebarPadding] = useState(() => readPlayerSidebarPadding());
+  const [bottomPadding, setBottomPadding] = useState(readPlayerBottomPadding);
+  const [started, setStarted] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [phase, setPhase] = useState<VoicePhase>('idle');
+  const [connection, setConnection] = useState<ConnectionState>(
+    isAiMockMode() ? 'mock' : 'live',
+  );
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const lastActivityRef = useRef(Date.now());
+  const sessionRef = useRef<LiveSession | null>(null);
+  const streamingIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (hasTrackedPageViewRef.current) {
+      return;
+    }
+
+    hasTrackedPageViewRef.current = true;
+    analytics.send('page_view', { page: 'ia', title: AI_APP_NAME });
+    // Hora exata de entrada no app (o usuario abriu o app no player).
+    analytics.send('user_start', { at: new Date().toISOString(), app: 'ia' });
+  }, [analytics]);
+
+  useEffect(() => {
+    const updatePadding = () => {
+      setSidebarPadding(readPlayerSidebarPadding());
+      setBottomPadding(readPlayerBottomPadding());
+    };
+
+    window.addEventListener('storage', updatePadding);
+    window.addEventListener('resize', updatePadding);
+
+    return () => {
+      window.removeEventListener('storage', updatePadding);
+      window.removeEventListener('resize', updatePadding);
+    };
+  }, []);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' });
+  }, [messages, phase]);
+
+
+  useEffect(() => {
+    return () => {
+      sessionRef.current?.stop();
+    };
+  }, []);
+
+  // Segura a navegacao do container enquanto a conversa esta ativa: bloqueia
+  // troca de app e aborta o retorno por inatividade. Tambem renova a atividade
+  // periodicamente, porque durante o audio o usuario nao toca na tela.
+  const holding = started && phase !== 'idle';
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.parent === window) {
+      return;
+    }
+
+    const post = (data: unknown) => window.parent.postMessage(data, '*');
+
+    if (!holding) {
+      post({ type: 'PLAYER_APP_HOLD', active: false });
+      return;
+    }
+
+    post({ type: 'PLAYER_APP_HOLD', active: true });
+    post({ type: 'PLAYER_IFRAME_USER_ACTIVITY' });
+
+    const keepAlive = window.setInterval(() => {
+      post({ type: 'PLAYER_IFRAME_USER_ACTIVITY' });
+    }, 10000);
+
+    return () => {
+      window.clearInterval(keepAlive);
+      post({ type: 'PLAYER_APP_HOLD', active: false });
+    };
+  }, [holding]);
+
+  const pushMessage = useCallback((message: Omit<ChatMessage, 'id'>) => {
+    setMessages((current) => [...current, { id: nextMessageId(), ...message }]);
+  }, []);
+
+  const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
+
+  const upsertTranscript = useCallback((role: ChatRole, text: string, final: boolean) => {
+    setMessages((current) => {
+      const id = streamingIdsRef.current[role];
+
+      if (id) {
+        const updated = current.map((item) =>
+          item.id === id ? { ...item, content: text, streaming: !final } : item,
+        );
+        if (final) delete streamingIdsRef.current[role];
+        return updated;
+      }
+
+      const newId = nextMessageId();
+
+      if (!final) {
+        streamingIdsRef.current[role] = newId;
+      }
+
+      return [...current, { id: newId, role, content: text, streaming: !final }];
+    });
+  }, []);
+
+  const startConversation = useCallback(async () => {
+    lastActivityRef.current = Date.now();
+    setStarted(true);
+    setPhase('connecting');
+
+    try {
+      const session = await startLiveSession(
+        {
+        onStatus: (status, detail) => {
+          if (status === 'live') {
+            setPhase('live');
+            setConnection('live');
+          }
+
+          if (status === 'closed') {
+            setPhase('idle');
+          }
+
+          if (status === 'error') {
+            setConnection('offline');
+            setPhase('idle');
+            pushMessage({
+              role: 'assistant',
+              content: detail ? `${AI_ERROR_REPLY} (${detail})` : AI_ERROR_REPLY,
+            });
+            analytics.send('error', { phase: 'live', reason: detail ?? 'live' });
+          }
+        },
+        onUserTranscript: (text, final) => {
+          lastActivityRef.current = Date.now();
+          upsertTranscript('user', text, final);
+        },
+        onAssistantText: (text, final) => {
+          lastActivityRef.current = Date.now();
+          upsertTranscript('assistant', text, final);
+        },
+        onMetrics: (event, props) => {
+          analytics.send(event, props);
+        },
+        },
+        { hudBottomPx: Number.parseFloat(bottomPadding) || 0 },
+      );
+
+      sessionRef.current = session;
+      setPhase('live');
+      setConnection('live');
+    } catch (error) {
+      sessionRef.current = null;
+      setPhase('idle');
+      setConnection('offline');
+      console.warn(
+        '[App] Falha ao iniciar a sessão de voz.',
+        error instanceof DOMException ? `${error.name}: ${error.message}` : error,
+      );
+      const detail = error instanceof Error ? error.message : '';
+      const message =
+        /permission|denied|notallowed|notfound|devicesnotfound|overconstrained/i.test(detail)
+          ? AI_MIC_UNAVAILABLE
+          : AI_PROXY_UNAVAILABLE;
+      pushMessage({ role: 'assistant', content: message });
+      analytics.send('error', { phase: 'start', reason: 'start' });
+    }
+  }, [analytics, bottomPadding, pushMessage, upsertTranscript]);
+
+  // Inicializacao automatica (usada em diagnostico do player).
+  const autoStartedRef = useRef(false);
+  useEffect(() => {
+    if (autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    if (new URLSearchParams(window.location.search).get('autostart') === '1') {
+      void startConversation();
+    }
+  }, [startConversation]);
+
+  const stopConversation = useCallback(() => {
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+    setPhase('idle');
+    analytics.send('conversation_end', { reason: 'stop' });
+  }, [analytics]);
+
+  const resetConversation = useCallback(() => {
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+    setMessages([]);
+    setPhase('idle');
+    setStarted(false);
+    setConnection(isAiMockMode() ? 'mock' : 'live');
+    analytics.send('conversation_end', { reason: 'reset' });
+  }, [analytics]);
+
+  // Sem interacao por 20s: limpa a conversa e devolve o controle ao container,
+  // que volta a contar o tempo para retornar ao app padrao.
+  useEffect(() => {
+    if (!started) {
+      return;
+    }
+
+    const touch = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    document.addEventListener('pointerdown', touch, true);
+    document.addEventListener('keydown', touch, true);
+
+    const interval = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) {
+        console.info('[App] 20s sem interacao: limpando a conversa.');
+        resetConversation();
+      }
+    }, 1000);
+
+    return () => {
+      document.removeEventListener('pointerdown', touch, true);
+      document.removeEventListener('keydown', touch, true);
+      window.clearInterval(interval);
+    };
+  }, [resetConversation, started]);
+
+  const isLive = phase === 'live';
+  const micLabel = isLive ? 'Encerrar conversa' : 'Falar com a IA Eletromidia';
+
+  return (
+    <main
+      className="ia-app"
+      style={{ paddingRight: sidebarPadding, paddingBottom: bottomPadding }}
+    >
+      {!started ? (
+        <section className="ia-start" aria-label={AI_APP_NAME}>
+          <div className="ia-orb" aria-hidden="true">
+            <SparkIcon />
+          </div>
+          <span className="ia-eyebrow">Assistente por voz</span>
+          <h1>{AI_APP_NAME}</h1>
+          <p className="ia-start-subtitle">
+            Converse por voz com a IA Eletromidia. Pergunte o que quiser.
+          </p>
+          <button type="button" className="ia-start-button" onClick={startConversation}>
+            <MicIcon />
+            <span>Toque para conversar</span>
+          </button>
+          <div className={`ia-status ia-status--${connection}`}>
+            <span className="ia-status-dot" />
+            {connectionLabel(connection)}
+          </div>
+          <p className="ia-start-note">
+            A IA pode cometer erros. Confirme informações importantes.
+          </p>
+        </section>
+      ) : (
+        <section className="ia-chat" aria-label={`Conversa com a ${AI_APP_NAME}`}>
+          <header className="ia-chat-header">
+            <div className="ia-chat-identity">
+              <span className="ia-orb ia-orb--small" aria-hidden="true">
+                <SparkIcon />
+              </span>
+              <div>
+                <h2>{AI_APP_NAME}</h2>
+                <p className={`ia-status ia-status--${connection}`}>
+                  <span className="ia-status-dot" />
+                  {connectionLabel(connection)}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="ia-icon-button"
+              aria-label="Nova conversa"
+              onClick={resetConversation}
+            >
+              <RestartIcon />
+            </button>
+          </header>
+
+          <div className="ia-messages" role="log" aria-live="polite">
+            {messages.length === 0 && phase !== 'connecting' ? (
+              <div className="ia-empty">
+                <SparkIcon />
+                <p>Como posso ajudar hoje?</p>
+                <span>Toque no microfone e fale — pode continuar falando depois da resposta.</span>
+              </div>
+            ) : null}
+
+            {messages.map((message) => (
+              <div key={message.id} className={`ia-message ia-message--${message.role}`}>
+                {message.role === 'assistant' ? (
+                  <span className="ia-message-avatar" aria-hidden="true">
+                    <SparkIcon />
+                  </span>
+                ) : null}
+                <div className="ia-message-bubble">
+                  <p>{message.content}</p>
+                </div>
+              </div>
+            ))}
+
+            {phase === 'connecting' ? (
+              <div className="ia-message ia-message--assistant">
+                <span className="ia-message-avatar" aria-hidden="true">
+                  <SparkIcon />
+                </span>
+                <div className="ia-typing" aria-label="Conectando">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              </div>
+            ) : null}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          <div className="ia-voice">
+            <button
+              type="button"
+              className={`ia-mic-button${isLive ? ' ia-mic-button--listening' : ''}`}
+              aria-label={micLabel}
+              aria-pressed={isLive}
+              disabled={phase === 'connecting'}
+              onClick={isLive ? stopConversation : startConversation}
+            >
+              {isLive ? <StopIcon /> : <MicIcon />}
+              {isLive ? <span className="ia-mic-wave" aria-hidden="true" /> : null}
+            </button>
+            <p className="ia-voice-hint" aria-live="polite">
+              {voiceHint(phase)}
+            </p>
+          </div>
+
+          <p className="ia-disclaimer">
+            A IA pode cometer erros. Confirme informações importantes.
+          </p>
+        </section>
+      )}
+    </main>
+  );
+}
