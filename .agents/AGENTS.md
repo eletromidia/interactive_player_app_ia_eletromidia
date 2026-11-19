@@ -31,6 +31,16 @@ Regras:
   - onde a largura também importa: `@media (min-width: 901px) and (min-height: 861px)`.
 - Acima do gate: layout de totem. Abaixo/igual: layout do player (main).
 
+## MUB de rua (janela secundária do player)
+
+Fora do container: o app roda na janela secundária do player (`window.parent === window`), **sem touch**. Comportamento (ver `screenEnvironment.ts`):
+
+- entra direto no chat ao abrir (sem convite inicial);
+- **10s** sem atividade de conversa → encerra a sessão e fecha a janela (`window.electron.closeSecondaryWindow`);
+- enquanto a conversa está ativa, renova o guardrail do player com `secondary-window:reset-idle` a cada 10s.
+
+`?screen=container|mub-rua` sobrescreve a detecção automática (testes/diagnóstico).
+
 Chaves de `localStorage` publicadas pelo container:
 
 | Chave | Efeito |

@@ -11,15 +11,31 @@ vi.mock('./services/liveService', () => ({ startLiveSession: vi.fn() }));
 
 const startLiveMock = vi.mocked(startLiveSession);
 
+function setScreenParam(screen: 'mub-rua' | 'container') {
+  window.history.pushState({}, '', `/?screen=${screen}`);
+}
+
 describe('IA Eletromidia App', () => {
   let analytics: AnalyticsClient & { send: ReturnType<typeof vi.fn> };
   let handlers: LiveHandlers;
   let stopMock: ReturnType<typeof vi.fn>;
+  let closeSecondaryWindowMock: ReturnType<typeof vi.fn>;
+  let sendMessageMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     analytics = { send: vi.fn() };
     stopMock = vi.fn();
     handlers = {};
+
+    closeSecondaryWindowMock = vi.fn();
+    sendMessageMock = vi.fn();
+    (window as unknown as { electron: unknown }).electron = {
+      closeSecondaryWindow: closeSecondaryWindowMock,
+      ipcRenderer: { sendMessage: sendMessageMock },
+    };
+
+    // Os testes deste arquivo descrevem o contrato do container (telas de elevador).
+    setScreenParam('container');
 
     startLiveMock.mockImplementation(async (nextHandlers = {}) => {
       handlers = nextHandlers;
@@ -31,6 +47,7 @@ describe('IA Eletromidia App', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    setScreenParam('container');
   });
 
   function renderApp() {
@@ -143,6 +160,66 @@ describe('IA Eletromidia App', () => {
 
     expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
     expect(stopMock).toHaveBeenCalled();
+    // Elevador (container) nunca fecha a janela do player.
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  test('no mub de rua, entra direto no chat ao abrir o app', async () => {
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+  });
+
+  test('no mub de rua, fecha a janela apos 10s sem atividade', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(10500);
+      await Promise.resolve();
+    });
+
+    expect(stopMock).toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
+  test('no mub de rua, mantem a conversa viva com atividade e renova o guardrail do player', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Transcricao em andamento mantem o app aberto depois de 10s.
+    await act(async () => {
+      vi.advanceTimersByTime(9000);
+      await Promise.resolve();
+    });
+    handlers.onUserTranscript?.('Qual o horario da visitacao?', true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(8000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // Guardrail do player (secondary-window:reset-idle) renovado periodicamente.
+    expect(sendMessageMock).toHaveBeenCalledWith('secondary-window:reset-idle', []);
     vi.useRealTimers();
   });
 });

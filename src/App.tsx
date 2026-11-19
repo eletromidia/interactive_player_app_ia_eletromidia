@@ -10,8 +10,15 @@ import {
 import { useAnalytics } from './context/AnalyticsContext';
 import { readPlayerBottomPadding, readPlayerSidebarPadding } from './playerLayout';
 import { startLiveSession, type LiveSession } from './services/liveService';
+import {
+  detectScreenEnvironment,
+  getSecondaryWindowBridge,
+} from './screenEnvironment';
 
 const INACTIVITY_TIMEOUT_MS = 20000;
+// MUB de rua (janela secundaria, sem touch): 10s sem atividade fecha o app.
+const STREET_INACTIVITY_TIMEOUT_MS = 10000;
+const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
 
 type ChatRole = 'user' | 'assistant';
 type ConnectionState = 'live' | 'offline' | 'mock';
@@ -79,6 +86,7 @@ function voiceHint(phase: VoicePhase): string {
 
 export default function App() {
   const analytics = useAnalytics();
+  const environment = detectScreenEnvironment();
   const hasTrackedPageViewRef = useRef(false);
   const [sidebarPadding, setSidebarPadding] = useState(() => readPlayerSidebarPadding());
   const [bottomPadding, setBottomPadding] = useState(readPlayerBottomPadding);
@@ -161,6 +169,29 @@ export default function App() {
     };
   }, [holding]);
 
+  // MUB de rua: enquanto a conversa esta ativa, renova o guardrail de
+  // inatividade da janela secundaria do player — sem toque, o player fecharia
+  // a janela no meio de uma conversa so de voz.
+  useEffect(() => {
+    if (environment !== 'mub-rua' || !holding) {
+      return;
+    }
+
+    const resetPlayerIdle = () => {
+      getSecondaryWindowBridge()?.ipcRenderer?.sendMessage?.(
+        PLAYER_IDLE_RESET_CHANNEL,
+        [],
+      );
+    };
+
+    resetPlayerIdle();
+    const playerIdleKeepAlive = window.setInterval(resetPlayerIdle, 10000);
+
+    return () => {
+      window.clearInterval(playerIdleKeepAlive);
+    };
+  }, [environment, holding]);
+
   const pushMessage = useCallback((message: Omit<ChatMessage, 'id'>) => {
     setMessages((current) => [...current, { id: nextMessageId(), ...message }]);
   }, []);
@@ -199,6 +230,8 @@ export default function App() {
         {
         onStatus: (status, detail) => {
           if (status === 'live') {
+            // Renova a atividade: a conexao em si pode levar alguns segundos.
+            lastActivityRef.current = Date.now();
             setPhase('live');
             setConnection('live');
           }
@@ -253,15 +286,19 @@ export default function App() {
     }
   }, [analytics, bottomPadding, pushMessage, upsertTranscript]);
 
-  // Inicializacao automatica (usada em diagnostico do player).
+  // Inicializacao automatica: parametro de diagnostico (?autostart=1) ou
+  // MUB de rua, onde nao existe toque para abrir o chat.
   const autoStartedRef = useRef(false);
   useEffect(() => {
     if (autoStartedRef.current) return;
     autoStartedRef.current = true;
-    if (new URLSearchParams(window.location.search).get('autostart') === '1') {
+    if (
+      new URLSearchParams(window.location.search).get('autostart') === '1' ||
+      environment === 'mub-rua'
+    ) {
       void startConversation();
     }
-  }, [startConversation]);
+  }, [environment, startConversation]);
 
   const stopConversation = useCallback(() => {
     sessionRef.current?.stop();
@@ -280,8 +317,17 @@ export default function App() {
     analytics.send('conversation_end', { reason: 'reset' });
   }, [analytics]);
 
-  // Sem interacao por 20s: limpa a conversa e devolve o controle ao container,
-  // que volta a contar o tempo para retornar ao app padrao.
+  // MUB de rua: 10s sem atividade de conversa fecha a janela — nao existe
+  // toque, entao quem renova o guardrail do player e o keepalive abaixo.
+  // Elevador (container): 20s devolve o convite, contrato original do shell.
+  const closeForInactivity = useCallback(() => {
+    console.info('[App] 10s sem atividade no MUB de rua: fechando a janela.');
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+    analytics.send('conversation_end', { reason: 'inactivity-close' });
+    getSecondaryWindowBridge()?.closeSecondaryWindow?.({ reason: 'inactivity' });
+  }, [analytics]);
+
   useEffect(() => {
     if (!started) {
       return;
@@ -295,7 +341,16 @@ export default function App() {
     document.addEventListener('keydown', touch, true);
 
     const interval = window.setInterval(() => {
-      if (Date.now() - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) {
+      const idleMs = Date.now() - lastActivityRef.current;
+
+      if (environment === 'mub-rua') {
+        if (idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
+          closeForInactivity();
+        }
+        return;
+      }
+
+      if (idleMs >= INACTIVITY_TIMEOUT_MS) {
         console.info('[App] 20s sem interacao: limpando a conversa.');
         resetConversation();
       }
@@ -306,7 +361,7 @@ export default function App() {
       document.removeEventListener('keydown', touch, true);
       window.clearInterval(interval);
     };
-  }, [resetConversation, started]);
+  }, [closeForInactivity, environment, resetConversation, started]);
 
   const isLive = phase === 'live';
   const micLabel = isLive ? 'Encerrar conversa' : 'Falar com a IA Eletromidia';

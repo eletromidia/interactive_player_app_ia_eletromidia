@@ -63,3 +63,12 @@
 - Validation: endpoint retorna o container só como shell (`794176b6…`) e as categorias `announcements`, `contacts`, `weather`, `ia`, `games`, `sports`, `traffic`, `finances`, `horoscope` — sem `container` e sem `concierge`. App IA abre na nova shell `794176b6…` sem erros.
 - Risks: o Container Service do Player só relê o manifesto no poll de 5 min; a mudança aparece no menu após esse intervalo.
 - Status: Concluído.
+
+## 2026-11-19 - Modo MUB de rua: chat direto e fechamento por inatividade
+
+- Goal: o mesmo app atende telas de elevador (touch, no container) e MUBs de rua (janela secundaria, sem touch): no MUB de rua abrir direto no chat e fechar apos 10s de inatividade.
+- Files changed: `src/screenEnvironment.ts` (novo), `src/App.tsx`, `src/App.test.tsx`, `.agents/AGENTS.md`, `.gitignore` (+`.env`, na main).
+- Tests run: `npm test` 31/31 — Red->Green: 3 testes novos falharam antes da implementacao; 9 testes do contrato do container preservados.
+- Validation: `npm run build` ok (`index-DU99fj-W.js`); build publicado na pasta da hash `0b0e7fc21c0163debc91d5a79d11cba0/` e zip refeito (template responde 200; `resolve_input_command.php` segue selecionando o app); `cache/dados_predio.xml` ganhou `<allowed_url_1>api.openai.com</allowed_url_1>` para o filtro de requests do player.
+- Risks: `dados_predio.xml` e regenerado pelo sync do painel (a liberacao precisa ser registrada no gestor); permissao de microfone na janela secundaria depende da sessao do player (nao validada em runtime aqui); a chave OpenAI segue no bundle (design PoC).
+- Status: Concluido no app; branch `feat/mub-rua` com push no repositorio remoto.
