@@ -196,6 +196,52 @@ export default function App() {
     setMessages((current) => [...current, { id: nextMessageId(), ...message }]);
   }, []);
 
+  const stopConversation = useCallback(() => {
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+    setPhase('idle');
+    analytics.send('conversation_end', { reason: 'stop' });
+  }, [analytics]);
+
+  const resetConversation = useCallback(() => {
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+    setMessages([]);
+    setPhase('idle');
+    setStarted(false);
+    setConnection(isAiMockMode() ? 'mock' : 'live');
+    analytics.send('conversation_end', { reason: 'reset' });
+  }, [analytics]);
+
+  // Encerramento da conversa: inatividade (MUB de rua) ou a propria IA chamando
+  // a tool end_conversation. No MUB de rua fecha a janela secundaria do player;
+  // no container (elevador) devolve o convite.
+  const endConversation = useCallback(
+    (origin: 'inactivity' | 'llm') => {
+      console.info(
+        origin === 'inactivity'
+          ? '[App] 10s sem atividade no MUB de rua: fechando a janela.'
+          : '[App] Conversa encerrada pelo morador/IA: fechando o app.',
+      );
+      sessionRef.current?.stop();
+      sessionRef.current = null;
+      analytics.send('conversation_end', {
+        reason: origin === 'inactivity' ? 'inactivity-close' : 'llm-end',
+      });
+
+      if (environment === 'mub-rua') {
+        getSecondaryWindowBridge()?.closeSecondaryWindow?.({
+          reason: origin === 'inactivity' ? 'inactivity' : 'conversation-end',
+        });
+        return;
+      }
+
+      // Container: sem janela para fechar, volta ao convite.
+      resetConversation();
+    },
+    [analytics, environment, resetConversation],
+  );
+
   const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
 
   const upsertTranscript = useCallback((role: ChatRole, text: string, final: boolean) => {
@@ -261,6 +307,10 @@ export default function App() {
         onMetrics: (event, props) => {
           analytics.send(event, props);
         },
+        onEndRequested: () => {
+          lastActivityRef.current = Date.now();
+          endConversation('llm');
+        },
         },
         { hudBottomPx: Number.parseFloat(bottomPadding) || 0 },
       );
@@ -284,7 +334,7 @@ export default function App() {
       pushMessage({ role: 'assistant', content: message });
       analytics.send('error', { phase: 'start', reason: 'start' });
     }
-  }, [analytics, bottomPadding, pushMessage, upsertTranscript]);
+  }, [analytics, bottomPadding, endConversation, pushMessage, upsertTranscript]);
 
   // Inicializacao automatica: parametro de diagnostico (?autostart=1) ou
   // MUB de rua, onde nao existe toque para abrir o chat.
@@ -299,34 +349,6 @@ export default function App() {
       void startConversation();
     }
   }, [environment, startConversation]);
-
-  const stopConversation = useCallback(() => {
-    sessionRef.current?.stop();
-    sessionRef.current = null;
-    setPhase('idle');
-    analytics.send('conversation_end', { reason: 'stop' });
-  }, [analytics]);
-
-  const resetConversation = useCallback(() => {
-    sessionRef.current?.stop();
-    sessionRef.current = null;
-    setMessages([]);
-    setPhase('idle');
-    setStarted(false);
-    setConnection(isAiMockMode() ? 'mock' : 'live');
-    analytics.send('conversation_end', { reason: 'reset' });
-  }, [analytics]);
-
-  // MUB de rua: 10s sem atividade de conversa fecha a janela — nao existe
-  // toque, entao quem renova o guardrail do player e o keepalive abaixo.
-  // Elevador (container): 20s devolve o convite, contrato original do shell.
-  const closeForInactivity = useCallback(() => {
-    console.info('[App] 10s sem atividade no MUB de rua: fechando a janela.');
-    sessionRef.current?.stop();
-    sessionRef.current = null;
-    analytics.send('conversation_end', { reason: 'inactivity-close' });
-    getSecondaryWindowBridge()?.closeSecondaryWindow?.({ reason: 'inactivity' });
-  }, [analytics]);
 
   useEffect(() => {
     if (!started) {
@@ -345,7 +367,7 @@ export default function App() {
 
       if (environment === 'mub-rua') {
         if (idleMs >= STREET_INACTIVITY_TIMEOUT_MS) {
-          closeForInactivity();
+          endConversation('inactivity');
         }
         return;
       }
@@ -361,7 +383,7 @@ export default function App() {
       document.removeEventListener('keydown', touch, true);
       window.clearInterval(interval);
     };
-  }, [closeForInactivity, environment, resetConversation, started]);
+  }, [endConversation, environment, resetConversation, started]);
 
   const isLive = phase === 'live';
   const micLabel = isLive ? 'Encerrar conversa' : 'Falar com a IA Eletromidia';

@@ -222,4 +222,37 @@ describe('IA Eletromidia App', () => {
     expect(sendMessageMock).toHaveBeenCalledWith('secondary-window:reset-idle', []);
     vi.useRealTimers();
   });
+
+  test('no mub de rua, fecha a janela quando a IA encerra a conversa', async () => {
+    setScreenParam('mub-rua');
+    renderApp();
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    act(() => {
+      handlers.onEndRequested?.('llm');
+    });
+
+    await waitFor(() => {
+      expect(stopMock).toHaveBeenCalled();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
+    expect(analytics.send).toHaveBeenCalledWith(
+      'conversation_end',
+      expect.objectContaining({ reason: 'llm-end' }),
+    );
+  });
+
+  test('no container, a IA encerrar a conversa volta ao convite sem fechar janela', async () => {
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+    await screen.findByRole('button', { name: 'Encerrar conversa' });
+
+    act(() => {
+      handlers.onEndRequested?.('llm');
+    });
+
+    expect(stopMock).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /Toque para conversar/i })).toBeInTheDocument();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+  });
 });

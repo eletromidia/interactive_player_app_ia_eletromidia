@@ -172,4 +172,41 @@ describe('liveService metricas', () => {
 
     expect(corpos[0]?.session?.audio).not.toHaveProperty('input');
   });
+
+  it('envia a tool end_conversation e avisa o app quando o modelo a chama', async () => {
+    const corpos: Array<{ session?: { delegation?: { responses?: { tools?: Array<{ name?: string }> } } } }> = [];
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      corpos.push(JSON.parse(init.body));
+      return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
+    });
+
+    const onEndRequested = vi.fn();
+    await startLiveSession({ onEndRequested });
+
+    expect(corpos[0]?.session?.delegation?.responses?.tools).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'function', name: 'end_conversation' })]),
+    );
+
+    const send = (message: unknown) => channel.onmessage?.({ data: JSON.stringify(message) });
+
+    send({
+      type: 'response.output_item.done',
+      item: { type: 'function_call', name: 'end_conversation', arguments: '{}' },
+    });
+    expect(onEndRequested).toHaveBeenCalledTimes(1);
+
+    // Outros function calls nao encerram a conversa.
+    send({
+      type: 'response.output_item.done',
+      item: { type: 'function_call', name: 'web_search_call', arguments: '{}' },
+    });
+    expect(onEndRequested).toHaveBeenCalledTimes(1);
+
+    // Resposta concluida com a chamada no output tambem encerra.
+    send({
+      type: 'response.done',
+      output: [{ type: 'function_call', name: 'end_conversation', arguments: '{}' }],
+    });
+    expect(onEndRequested).toHaveBeenCalledTimes(2);
+  });
 });

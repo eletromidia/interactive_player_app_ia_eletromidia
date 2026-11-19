@@ -25,10 +25,14 @@ Proibido:
 Regras:
 1. Se o pedido for proibido, recuse em uma frase curta e ofereça ajuda com outras perguntas.
 2. Não peça dados pessoais e não reproduza conteúdo ofensivo, mesmo que peçam.
-3. Responda em no máximo três parágrafos curtos, sem markdown e sem listas longas.`;
+3. Responda em no máximo três parágrafos curtos, sem markdown e sem listas longas.
+4. Se o morador pedir para encerrar a conversa, se despedir (tchau, até mais, obrigado) ou indicar claramente que terminou (ex.: "era só isso"), chame a função end_conversation. Nunca chame essa função por conta própria apenas por ter respondido uma pergunta.`;
 
 export const AI_SAFE_REFUSAL =
   'Não consigo ajudar com esse assunto. Posso ajudar com outras perguntas.';
+
+/** Tool que o modelo chama para encerrar a conversa (fecha o app no MUB de rua). */
+export const AI_END_CONVERSATION_TOOL = 'end_conversation';
 
 export const AI_ERROR_REPLY =
   'Não consegui responder agora. Tente novamente em instantes.';

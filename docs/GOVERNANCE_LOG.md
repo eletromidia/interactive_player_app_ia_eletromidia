@@ -72,3 +72,13 @@
 - Validation: `npm run build` ok (`index-DU99fj-W.js`); build publicado na pasta da hash `0b0e7fc21c0163debc91d5a79d11cba0/` e zip refeito (template responde 200; `resolve_input_command.php` segue selecionando o app); `cache/dados_predio.xml` ganhou `<allowed_url_1>api.openai.com</allowed_url_1>` para o filtro de requests do player.
 - Risks: `dados_predio.xml` e regenerado pelo sync do painel (a liberacao precisa ser registrada no gestor); permissao de microfone na janela secundaria depende da sessao do player (nao validada em runtime aqui); a chave OpenAI segue no bundle (design PoC).
 - Status: Concluido no app; branch `feat/mub-rua` com push no repositorio remoto.
+
+## 2026-11-19 - Encerramento por comando da IA (tool end_conversation)
+
+- Goal: o morador poder encerrar a conversa por voz ("tchau", "obrigado, era so isso") e a IA passar o comando ao app, que fecha a janela; complementa o fechamento por inatividade (10s) do MUB de rua.
+- Context: fechamento durante conversa ativa reportado em teste (13:26-13:27, 52s de sessao; guardrail do player nao fechou — foi o timer de 10s do app).
+- Files changed: `src/config/ai.ts` (tool `end_conversation` + regra 4 no prompt), `src/services/liveService.ts` (tool na sessao delegada + deteccao de `response.output_item.done`/`response.function_call_arguments.done`/`response.done`), `src/App.tsx` (`endConversation('inactivity'|'llm')`: MUB de rua fecha janela, container volta ao convite), `src/App.test.tsx`, `src/services/liveService.test.ts`.
+- Tests run: `npm test` 34/34 (Red->Green; 3 testes novos).
+- Validation: `npm run build` ok (`index-DIaF62i_.js`); publicado na pasta da hash `0b0e7fc21c0163debc91d5a79d11cba0/` + zip refeito (200).
+- Risks: nomes de evento da API delegada variam — cobrimos tres formatos; silencio >10s no meio da conversa ainda fecha (constante `STREET_INACTIVITY_TIMEOUT_MS`); o modelo pode nao chamar a tool em despedidas incomuns (prompt cobre casos comuns).
+- Status: Concluido; branch `feat/mub-rua`.

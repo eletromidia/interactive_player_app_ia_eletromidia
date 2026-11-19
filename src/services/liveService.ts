@@ -1,4 +1,5 @@
 import {
+  AI_END_CONVERSATION_TOOL,
   AI_LIVE_DELEGATE_MODEL,
   AI_LIVE_MODEL,
   AI_LIVE_VOICE,
@@ -20,6 +21,8 @@ export interface LiveHandlers {
   onStatus?: (status: LiveStatus, detail?: string) => void;
   onUserTranscript?: (text: string, final: boolean) => void;
   onAssistantText?: (text: string, final: boolean) => void;
+  /** O modelo encerrou a conversa (tool end_conversation) — o app fecha. */
+  onEndRequested?: (source: 'llm') => void;
   /** Metricas de rede/API/latencia (sem audio e sem texto). */
   onMetrics?: (event: string, props: Record<string, unknown>) => void;
 }
@@ -46,6 +49,15 @@ interface LiveEvent {
 const STATS_POLL_MS = 2000;
 /** Pausa no audio que separa duas falas do morador (a API manda os deltas em rajada). */
 const SPEECH_GAP_MS = 2500;
+
+/** Um item de output e a chamada da tool que encerra a conversa. */
+function isEndConversationCall(item: unknown): boolean {
+  if (!item || typeof item !== 'object') {
+    return false;
+  }
+  const candidate = item as { type?: string; name?: string };
+  return candidate.type === 'function_call' && candidate.name === AI_END_CONVERSATION_TOOL;
+}
 
 function iso(ts: number): string {
   return new Date(ts).toISOString();
@@ -528,6 +540,23 @@ export async function startLiveSession(
     }
 
     switch (type) {
+      case 'response.output_item.done':
+        if (isEndConversationCall(payload.item)) {
+          handlers.onEndRequested?.('llm');
+        }
+        break;
+      case 'response.function_call_arguments.done':
+        if (payload.name === AI_END_CONVERSATION_TOOL) {
+          handlers.onEndRequested?.('llm');
+        }
+        break;
+      case 'response.done': {
+        const output = Array.isArray(payload.output) ? payload.output : [];
+        if (output.some((item) => isEndConversationCall(item))) {
+          handlers.onEndRequested?.('llm');
+        }
+        break;
+      }
       case 'session.input_transcript.delta':
         if (event.delta) {
           lastInputAt = Date.now();
@@ -635,7 +664,20 @@ export async function startLiveSession(
               parallel_tool_calls: false,
               model: AI_LIVE_DELEGATE_MODEL,
               reasoning: { effort: 'medium' },
-              tools: [{ type: 'web_search' }],
+              tools: [
+                { type: 'web_search' },
+                {
+                  type: 'function',
+                  name: AI_END_CONVERSATION_TOOL,
+                  description:
+                    'Encerra a conversa. Chame quando o morador pedir para finalizar, se despedir (tchau, ate mais, obrigado) ou indicar claramente que terminou. Nunca chame por conta propria apenas por ter respondido uma pergunta.',
+                  parameters: {
+                    type: 'object',
+                    properties: {},
+                    additionalProperties: false,
+                  },
+                },
+              ],
             },
           },
         },
