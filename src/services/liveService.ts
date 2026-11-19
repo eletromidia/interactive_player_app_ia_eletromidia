@@ -23,6 +23,11 @@ export interface LiveHandlers {
   onAssistantText?: (text: string, final: boolean) => void;
   /** O modelo encerrou a conversa (tool end_conversation) — o app fecha. */
   onEndRequested?: (source: 'llm') => void;
+  /**
+   * O audio da IA esta (ou parou de) tocar — o texto final chega ANTES do
+   * fim da fala, e a inatividade nao pode cortar a resposta no meio.
+   */
+  onAssistantSpeech?: (speaking: boolean) => void;
   /** Metricas de rede/API/latencia (sem audio e sem texto). */
   onMetrics?: (event: string, props: Record<string, unknown>) => void;
 }
@@ -51,6 +56,10 @@ interface LiveEvent {
 const STATS_POLL_MS = 2000;
 /** Pausa no audio que separa duas falas do morador (a API manda os deltas em rajada). */
 const SPEECH_GAP_MS = 2500;
+/** RMS do audio da IA acima disso = ela esta falando. */
+const SPEAKER_SPEAKING_RMS = 0.01;
+/** ~2s de silencio confirmam o fim da fala (evita disparar entre pausas). */
+const SPEAKER_SILENCE_SAMPLES_TO_STOP = 2;
 
 /** Um item de output e a chamada da tool que encerra a conversa. */
 function isEndConversationCall(item: unknown): boolean {
@@ -164,6 +173,9 @@ export async function startLiveSession(
     };
   };
 
+  let assistantSpeaking = false;
+  let speechSilenceSamples = 0;
+
   const audioTimer = window.setInterval(() => {
     if (micMeter) {
       const sample = micMeter.read();
@@ -179,6 +191,23 @@ export async function startLiveSession(
       speakerSession.push(sample);
       if (debugMic) {
         console.info(`[ia:audio] rms=${roundLevel(sample.rms)} peak=${roundLevel(sample.peak)} volume=${outputVolume}`);
+      }
+
+      // Sinal de "a IA esta falando": o texto final chega antes do fim do
+      // audio; sem isso a inatividade do app corta a resposta no meio.
+      if (sample.rms >= SPEAKER_SPEAKING_RMS) {
+        speechSilenceSamples = 0;
+        if (!assistantSpeaking) {
+          assistantSpeaking = true;
+          handlers.onAssistantSpeech?.(true);
+        }
+      } else if (assistantSpeaking) {
+        speechSilenceSamples += 1;
+        if (speechSilenceSamples >= SPEAKER_SILENCE_SAMPLES_TO_STOP) {
+          assistantSpeaking = false;
+          speechSilenceSamples = 0;
+          handlers.onAssistantSpeech?.(false);
+        }
       }
     }
     updateDebugOverlay();

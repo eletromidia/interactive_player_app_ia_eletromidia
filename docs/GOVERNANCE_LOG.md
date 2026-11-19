@@ -130,3 +130,13 @@
 - Diagnostico do proximo fechamento: `logs/app_console-*.txt` mostra a linha do app e `logs/secondary_window-*.txt` mostra `motivo:` do close.
 - Risks: volume de logs baixo (so decisoes); fala do morador nunca e logada (privacidade).
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-19 - Inatividade nao corta o audio da resposta
+
+- Goal: o fechamento por inatividade nunca pode cortar a IA no meio da fala — o texto final chega ANTES do fim do audio.
+- Context (logs/app_console 16:02): resposta final recebida 16:02:06, fechamento 16:02:17 (10s depois do TEXTO final, com o audio ainda tocando). AguardandoResposta=false — a guarda cobria a espera, faltava cobrir a FALA.
+- Files changed: `src/services/liveService.ts` (onAssistantSpeech com histerese: RMS do audio da IA >= 0.01 = falando; ~2s de silencio confirmam o fim), `src/App.tsx` (audio ativo = atividade), `src/App.test.tsx`.
+- Tests run: `npm test` 48/48; `npm run build` ok (`index-DAocPBOE.js`), publicado na pasta da hash (200).
+- Player (nao commitado): checkWindowSize passou a respeitar `<redimensionar><ativar>` — o monitor forcava 540x960 mesmo com ativar=0 (causa real do "app em 1/4 da tela", vista nos logs window_size 16:00/16:05); suite 3/3.
+- Risks: ambiente sem AudioContext (jsdom) nao emite o sinal — comporta como antes (corta no pior caso); microfone ecoando no stream remoto nao afeta (o medidor le o stream da IA, nao o microfone).
+- Status: Concluido; branch `feat/mub-rua`.

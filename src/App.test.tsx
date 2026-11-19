@@ -493,6 +493,48 @@ describe('IA Eletromidia App', () => {
     window.localStorage.removeItem('player.sidebarWidthPx');
   });
 
+  test('nao fecha enquanto a IA ainda esta falando o resultado', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Pergunta respondida: texto final chegou...
+    act(() => {
+      handlers.onUserTranscript?.('qual a previsao do tempo hoje', true);
+      handlers.onAssistantText?.('A previsao e de sol o dia inteiro.', true);
+    });
+
+    // ...mas o audio da resposta continua tocando por muito tempo.
+    act(() => {
+      handlers.onAssistantSpeech?.(true);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(9000);
+      handlers.onAssistantSpeech?.(true);
+      vi.advanceTimersByTime(9000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // A fala acabou: a contagem comeca agora e fecha em 10s.
+    act(() => {
+      handlers.onAssistantSpeech?.(false);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
   test('decisoes de encerramento e inatividade geram logs analitaveis', async () => {
     const logSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
 

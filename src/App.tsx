@@ -393,6 +393,16 @@ export default function App() {
           }
           upsertTranscript('assistant', text, final);
         },
+        onAssistantSpeech: (speaking) => {
+          // O audio da resposta toca DEPOIS do texto final: enquanto ha som,
+          // ha atividade e a inatividade nao pode fechar.
+          if (speaking) {
+            lastActivityRef.current = Date.now();
+            console.info('[ia] IA falando (audio ativo)');
+          } else {
+            console.info('[ia] IA terminou de falar');
+          }
+        },
         onMetrics: (event, props) => {
           analytics.send(event, props);
         },
