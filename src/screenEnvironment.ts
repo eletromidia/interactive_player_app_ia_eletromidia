@@ -2,21 +2,29 @@ export type ScreenEnvironment = 'mub-rua' | 'container';
 
 const SCREEN_PARAM_VALUES: ScreenEnvironment[] = ['mub-rua', 'container'];
 
+/** Build dedicado por tela: VITE_SCREEN_ENV=mub-rua | container (npm run build). */
+export const BUILD_SCREEN_ENV: ScreenEnvironment | null = (() => {
+  const value = String(import.meta.env.VITE_SCREEN_ENV ?? '').trim();
+  return SCREEN_PARAM_VALUES.includes(value as ScreenEnvironment)
+    ? (value as ScreenEnvironment)
+    : null;
+})();
+
 /**
- * Onde o app esta rodando:
- * - 'mub-rua': janela secundaria do player (MUB de rua, sem touch) — janela
- *   top-level, `window.parent === window`. Entra direto no chat e fecha por
- *   inatividade.
- * - 'container': iframe do Player Interativo (telas de elevador, touch) —
- *   convite inicial e limpeza de conversa por inatividade.
- *
- * O parametro `?screen=` sobrescreve a deteccao automatica (diagnostico e
- * testes).
+ * Onde o app esta rodando. Prioridade:
+ * 1. `?screen=` na URL (testes/diagnostico);
+ * 2. build dedicado (`VITE_SCREEN_ENV`, para gerar um zip por tipo de tela);
+ * 3. deteccao automatica:
+ *    - 'mub-rua': janela secundaria do player (top-level, sem parent);
+ *    - 'container': iframe do Player Interativo (elevador/totem, touch).
  */
 export function detectScreenEnvironment(win: Window = window): ScreenEnvironment {
   const param = new URLSearchParams(win.location.search).get('screen');
   if (param && SCREEN_PARAM_VALUES.includes(param as ScreenEnvironment)) {
     return param as ScreenEnvironment;
+  }
+  if (BUILD_SCREEN_ENV) {
+    return BUILD_SCREEN_ENV;
   }
   return win.parent === win ? 'mub-rua' : 'container';
 }

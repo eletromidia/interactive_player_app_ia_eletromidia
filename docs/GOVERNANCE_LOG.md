@@ -177,3 +177,13 @@
 - Tests run: `npm test` 52/52; `npm run build` ok, publicado na pasta da hash (200).
 - Risks: se o fim vier com outro nome, o log app_console mostra o nome exato na proxima interacao; a guarda de 120s continua como teto.
 - Status: Concluido; branch `feat/mub-rua`.
+
+## 2026-11-23 - Builds dedicados por tela (MUB e interativa) e zips
+
+- Goal: gerar dois pacotes do app IA — um para o MUB de rua e outro para tela interativa (elevador/totem) — sem depender so da deteccao automatica de contexto.
+- Files changed: `src/screenEnvironment.ts` (prioridade: `?screen=` > `VITE_SCREEN_ENV` de build > deteccao automatica), `src/screenEnvironment.test.ts` (novo).
+- Builds: `VITE_SCREEN_ENV=mub-rua npm run build` e `VITE_SCREEN_ENV=container npm run build`.
+- Zips: `Player-interativo/zip/ia-eletromidia-mub.zip` e `ia-eletromidia-tela-interativa.zip` (raiz do zip = dist).
+- Tests run: `npm test` 57/57; ambos os builds com `tsc --noEmit` ok.
+- Risks: o zip do MUB forca mub-rua (autostart + regras de fechamento) mesmo se rodar em iframe; o da tela interativa forca container (convite + 20s).
+- Status: Concluido; branch `feat/mub-rua`.
