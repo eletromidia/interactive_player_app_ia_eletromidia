@@ -179,7 +179,7 @@ describe('IA Eletromidia App', () => {
     expect(await screen.findByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
   });
 
-  test('no mub de rua, fecha a janela apos 15s sem atividade', async () => {
+  test('no mub de rua, nao fecha aos 20s e fecha apos 30s sem atividade', async () => {
     vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
@@ -190,7 +190,13 @@ describe('IA Eletromidia App', () => {
     expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
     await act(async () => {
-      vi.advanceTimersByTime(15500);
+      vi.advanceTimersByTime(20000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
 
@@ -371,9 +377,15 @@ describe('IA Eletromidia App', () => {
       handlers.onResponseDone?.();
     });
 
-    // 15s sem interacao depois da resposta: fecha.
+    // 30s sem interacao depois da resposta: nao fecha aos 20s, fecha aos 31s.
     await act(async () => {
-      vi.advanceTimersByTime(16000);
+      vi.advanceTimersByTime(20000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
@@ -400,13 +412,19 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // Conexao estabelecida: a contagem comeca de agora.
+    // Conexao estabelecida: a contagem de 30s comeca de agora.
     act(() => {
       handlers.onStatus?.('live');
     });
 
     await act(async () => {
-      vi.advanceTimersByTime(16000);
+      vi.advanceTimersByTime(20000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
@@ -518,21 +536,27 @@ describe('IA Eletromidia App', () => {
     });
     expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
 
-    // A fala acabou e a resposta concluiu: 15s sem interacao fecham.
+    // A fala acabou e a resposta concluiu: 30s sem interacao fecham.
     act(() => {
       handlers.onAssistantSpeech?.(false);
       handlers.onResponseDone?.();
     });
 
     await act(async () => {
-      vi.advanceTimersByTime(16000);
+      vi.advanceTimersByTime(20000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
     vi.useRealTimers();
   });
 
-  test('para de renovar o guardrail do player apos 15s sem atividade', async () => {
+  test('para de renovar o guardrail do player apos 30s sem atividade', async () => {
     vi.useFakeTimers();
     setScreenParam('mub-rua');
     renderApp();
@@ -556,15 +580,15 @@ describe('IA Eletromidia App', () => {
     ).length;
     expect(callsWithActivity).toBeGreaterThan(0);
 
-    // Silencio prolongado: o app para de renovar e o player assume (60s).
+    // Silencio prolongado: depois dos 30s sem atividade nao continua renovando indefinidamente.
     await act(async () => {
-      vi.advanceTimersByTime(30000);
+      vi.advanceTimersByTime(45000);
       await Promise.resolve();
     });
     const callsAfterSilence = sendMessageMock.mock.calls.filter(
       ([channel]) => channel === 'secondary-window:reset-idle',
     ).length;
-    expect(callsAfterSilence).toBeLessThanOrEqual(callsWithActivity + 1);
+    expect(callsAfterSilence).toBeLessThanOrEqual(callsWithActivity + 2);
     vi.useRealTimers();
   });
 
@@ -600,9 +624,15 @@ describe('IA Eletromidia App', () => {
       handlers.onResponseDone?.();
     });
 
-    // Agora a inatividade de 15s volta a valer.
+    // Agora a inatividade de 30s volta a valer.
     await act(async () => {
-      vi.advanceTimersByTime(16000);
+      vi.advanceTimersByTime(20000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(11000);
       await Promise.resolve();
     });
     expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
@@ -621,9 +651,9 @@ describe('IA Eletromidia App', () => {
     });
     expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
 
-    // Ainda sem fala do morador: 10s de inatividade fecha e loga a decisao.
+    // Sem fala do morador: 30s de inatividade fecha e loga a decisao.
     await act(async () => {
-      vi.advanceTimersByTime(16000);
+      vi.advanceTimersByTime(31000);
       await Promise.resolve();
     });
 
@@ -658,5 +688,346 @@ describe('IA Eletromidia App', () => {
 
     logSpy.mockRestore();
     vi.useRealTimers();
+  });
+
+  test('no mub-rua usa contexto injetado (location + dimensoes dados_predio) nas instructions e no layout', async () => {
+    (window as unknown as { __SECONDARY_WINDOW_CONTEXT__?: unknown })
+      .__SECONDARY_WINDOW_CONTEXT__ = {
+      context: {
+        location: {
+          endereco: 'Av. Paulista',
+          numero: '1578',
+          bairro: 'Bela Vista',
+          cidade: 'Sao Paulo',
+          uf: 'SP',
+          latitude: -23.5614,
+          longitude: -46.6559,
+        },
+        layout: { fullWidth: 1080, fullHeight: 1920, rotate: 0 },
+      },
+      appData: {
+        place: {
+          name: 'MUB_PAULISTA_1578',
+          channelWidth: 1080,
+          channelHeight: 1920,
+          rotation: 0,
+        },
+      },
+    };
+    window.innerWidth = 540;
+    window.innerHeight = 960;
+
+    setScreenParam('mub-rua');
+    const { container } = renderApp();
+
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+
+    const callOptions = startLiveMock.mock.calls[0]?.[1];
+    expect(callOptions?.instructions).toContain('end_conversation');
+    expect(callOptions?.instructions).toContain('Av. Paulista, 1578');
+    expect(callOptions?.instructions).toContain('-23.5614');
+    expect(callOptions?.instructions?.toLowerCase()).toMatch(/tr[aâ]nsito/);
+    expect(callOptions?.instructions?.toLowerCase()).toContain('clima');
+    expect(callOptions?.instructions?.toLowerCase()).toMatch(/transporte p[uú]blico/);
+
+    const mainEl = container.querySelector('.ia-app') as HTMLElement;
+    expect(mainEl.dataset.screenEnv).toBe('mub-rua');
+    expect(mainEl.style.width).toBe('1080px');
+    expect(mainEl.style.height).toBe('1920px');
+    expect(mainEl.style.transform).toBe('scale(0.5, 0.5)');
+
+    delete (window as unknown as { __SECONDARY_WINDOW_CONTEXT__?: unknown })
+      .__SECONDARY_WINDOW_CONTEXT__;
+  });
+
+  test('no container mantem comportamento isolado com padding da sidebar sem transform do mub-rua', async () => {
+    window.localStorage.setItem('player.sidebarWidthPx', '250');
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      text: async () =>
+        '<?xml version="1.0"?><predio><nome>elevador_01</nome><endereco>Rua Bela Cintra</endereco><numero>100</numero><cidade>Sao Paulo</cidade><uf>SP</uf><channel_w>800</channel_w><channel_h>1422</channel_h></predio>',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    setScreenParam('container');
+    const { container } = renderApp();
+
+    const mainEl = container.querySelector('.ia-app') as HTMLElement;
+    expect(mainEl.dataset.screenEnv).toBe('container');
+    expect(mainEl.style.paddingRight).toBe('250px');
+    expect(mainEl.style.transform).toBe('');
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+
+    const callOptions = startLiveMock.mock.calls[0]?.[1];
+    expect(callOptions?.instructions).toContain('end_conversation');
+    expect(callOptions?.instructions).toContain('Rua Bela Cintra, 100');
+
+    window.localStorage.removeItem('player.sidebarWidthPx');
+  });
+
+  test('no mub-rua, fecha ao apertar o botao uma segunda vez apos grace period e ignora SCREEN_TOUCH', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Encerrar conversa' })).toBeInTheDocument();
+
+    // Comando imediato na abertura (dentro de 1s) nao fecha para evitar duplo disparo do clique inicial.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('player:command', {
+          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        }),
+      );
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // SCREEN_TOUCH com app aberto tambem nao fecha.
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      await Promise.resolve();
+    });
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('player:command', {
+          detail: { command: 'SCREEN_TOUCH', button: 'screen', gesture: 'tap' },
+        }),
+      );
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // Segunda apertada de botao fisico depois do grace period fecha o app de IA.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('player:command', {
+          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        }),
+      );
+    });
+    expect(stopMock).toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'button-toggle' });
+    vi.useRealTimers();
+  });
+
+  test('no container, player:command nao fecha janela nem encerra conversa', async () => {
+    vi.useFakeTimers();
+    setScreenParam('container');
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+      await Promise.resolve();
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('player:command', {
+          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        }),
+      );
+    });
+
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  test('no mub-rua nao tem tempo limite total enquanto o usuario continuar interagindo (>90s)', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(20000);
+        await Promise.resolve();
+      });
+      act(() => {
+        handlers.onUserTranscript?.(`pergunta ${i}`, true);
+        handlers.onResponseDone?.();
+      });
+    }
+
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(sendMessageMock).toHaveBeenCalledWith('secondary-window:reset-idle', []);
+    vi.useRealTimers();
+  });
+
+  test('no mub-rua congela contagem durante reasoning e fala continua e inicia 30s apenas apos response.done + fim da fala', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // LLM pensando (reasoning/web_search): pausa idle do player e congela contagem mesmo por 45s.
+    act(() => {
+      handlers.onUserTranscript?.('como esta o transito aqui perto?', true);
+      handlers.onAssistantThinking?.(true, 'response.reasoning.delta');
+    });
+    expect(sendMessageMock).toHaveBeenCalledWith('secondary-window:set-idle-paused', [
+      { paused: true },
+    ]);
+
+    await act(async () => {
+      vi.advanceTimersByTime(45000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // LLM termina response.done, mas ainda esta falando audio continuo por 45s:
+    // um unico onAssistantSpeech(true) deve segurar sem precisar repetir o evento.
+    act(() => {
+      handlers.onAssistantSpeech?.(true);
+      handlers.onResponseDone?.();
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(45000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // Fala termina -> agora sim comeca a contagem de 30s e despausa o player.
+    act(() => {
+      handlers.onAssistantSpeech?.(false);
+    });
+    expect(sendMessageMock).toHaveBeenCalledWith('secondary-window:set-idle-paused', [
+      { paused: false },
+    ]);
+
+    await act(async () => {
+      vi.advanceTimersByTime(25000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
+  test('detecta tag [[ENCERRAR_CONVERSA]] na resposta do LLM, oculta a tag na UI e fecha o app', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      handlers.onAssistantText?.('Até logo! Foi um prazer ajudar. [[ENCERRAR_CONVERSA]]', true);
+    });
+
+    expect(screen.getByText('Até logo! Foi um prazer ajudar.')).toBeInTheDocument();
+    expect(screen.queryByText(/ENCERRAR_CONVERSA/)).toBeNull();
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+      await Promise.resolve();
+    });
+
+    expect(stopMock).toHaveBeenCalled();
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
+    vi.useRealTimers();
+  });
+
+  test('encerra por variacoes naturais de pedido para fechar chamada/app sem quebrar perguntas comuns', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      handlers.onUserTranscript?.('que horas fecha a loja?', true);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5500);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    act(() => {
+      handlers.onUserTranscript?.('por favor fecha a chamada agora', true);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'conversation-end' });
+    vi.useRealTimers();
+  });
+
+  test('turno direto do gpt-live-1 sem response.done libera contagem de 30s apos resposta nao-preambulo e fim da fala', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Fala normal do usuario -> resposta direta (sem delegacao/reasoning nem response.done).
+    act(() => {
+      handlers.onUserTranscript?.('ola tudo bem', true);
+      handlers.onAssistantSpeech?.(true);
+      handlers.onAssistantText?.('Tudo ótimo! Como posso ajudar?', true);
+      handlers.onAssistantSpeech?.(false);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(25000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+      await Promise.resolve();
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'inactivity' });
+    vi.useRealTimers();
+  });
+
+  test('avisa erro de microfone corretamente quando recebe NotFoundError: Requested device not found', async () => {
+    startLiveMock.mockRejectedValueOnce(new DOMException('Requested device not found', 'NotFoundError'));
+    renderApp();
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(AI_MIC_UNAVAILABLE)).toBeInTheDocument();
+    });
   });
 });

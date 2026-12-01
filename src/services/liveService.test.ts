@@ -160,8 +160,158 @@ describe('liveService metricas', () => {
     });
   });
 
-  it('nao envia audio.input: a /v1/live/sessions responde unknown_parameter', async () => {
-    const corpos: Array<{ session?: { audio?: Record<string, unknown> } }> = [];
+  it('envia far_field + server_vad em session.audio.input, pede channelCount 1 e registra audio_profile full', async () => {
+    const corpos: Array<{
+      session?: {
+        audio?: {
+          input?: Record<string, unknown>;
+          output?: Record<string, unknown>;
+        };
+      };
+    }> = [];
+    const getUserMediaMock = vi.fn(async () => ({
+      getTracks: () => [{ stop: () => undefined }],
+    }));
+    vi.stubGlobal('navigator', {
+      mediaDevices: { getUserMedia: getUserMediaMock },
+    });
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      corpos.push(JSON.parse(init.body));
+      return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
+    });
+
+    const events: Array<{ event: string; props: Record<string, unknown> }> = [];
+    const session = await startLiveSession({
+      onMetrics: (event, props) => events.push({ event, props }),
+    });
+    session.stop();
+
+    expect(getUserMediaMock).toHaveBeenCalledWith({
+      audio: expect.objectContaining({
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      }),
+    });
+
+    expect(corpos[0]?.session?.audio?.input).toEqual({
+      noise_reduction: {
+        type: 'far_field',
+        strength: 1,
+      },
+      turn_detection: {
+        type: 'server_vad',
+        threshold: 0.6,
+        prefix_padding_ms: 300,
+        silence_duration_ms: 500,
+      },
+    });
+    expect(events[0]).toMatchObject({
+      event: 'init_api',
+      props: expect.objectContaining({ status: 201, ok: true, audio_profile: 'full' }),
+    });
+  });
+
+  it('faz fallback progressivo para noise_reduction simples se a API rejeitar strength/turn_detection', async () => {
+    const corpos: Array<{
+      session?: { audio?: { input?: Record<string, unknown> } };
+    }> = [];
+    let attempt = 0;
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      corpos.push(JSON.parse(init.body));
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: {
+              code: 'unknown_parameter',
+              param: 'session.audio.input.noise_reduction.strength',
+              message: "Unknown parameter: 'session.audio.input.noise_reduction.strength'.",
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
+    });
+
+    const events: Array<{ event: string; props: Record<string, unknown> }> = [];
+    const session = await startLiveSession({
+      onMetrics: (event, props) => events.push({ event, props }),
+    });
+    session.stop();
+
+    expect(corpos).toHaveLength(2);
+    expect(corpos[1]?.session?.audio?.input).toEqual({
+      noise_reduction: { type: 'far_field' },
+    });
+    expect(events[0]).toMatchObject({
+      event: 'init_api',
+      props: expect.objectContaining({ audio_profile: 'noise_reduction_only' }),
+    });
+  });
+
+  it('faz fallback final para output_only se /v1/live/sessions rejeitar session.audio.input inteiro', async () => {
+    const corpos: Array<{
+      session?: { audio?: { input?: Record<string, unknown>; output?: Record<string, unknown> } };
+    }> = [];
+    let attempt = 0;
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      corpos.push(JSON.parse(init.body));
+      attempt += 1;
+      if (attempt <= 2) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: {
+              code: 'unknown_parameter',
+              param: 'session.audio.input',
+              message: "Unknown parameter: 'session.audio.input'.",
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
+    });
+
+    const events: Array<{ event: string; props: Record<string, unknown> }> = [];
+    const session = await startLiveSession({
+      onMetrics: (event, props) => events.push({ event, props }),
+    });
+    session.stop();
+
+    expect(corpos).toHaveLength(3);
+    expect(corpos[2]?.session?.audio).not.toHaveProperty('input');
+    expect(corpos[2]?.session?.audio).toHaveProperty('output');
+    expect(events[0]).toMatchObject({
+      event: 'init_api',
+      props: expect.objectContaining({ audio_profile: 'output_only' }),
+    });
+  });
+
+  it('nao faz retry em erros que nao sejam de parametro (ex.: HTTP 401 ou 503)', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: 'upstream unavailable' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(startLiveSession()).rejects.toThrow('upstream unavailable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('respeita overrides de noise reduction e semantic_vad pelas variaveis VITE_OPENAI_*', async () => {
+    vi.stubEnv('VITE_OPENAI_NOISE_REDUCTION_TYPE', 'near_field');
+    vi.stubEnv('VITE_OPENAI_NOISE_REDUCTION_STRENGTH', '0.5');
+    vi.stubEnv('VITE_OPENAI_VAD_TYPE', 'semantic_vad');
+
+    const corpos: Array<{
+      session?: { audio?: { input?: Record<string, unknown> } };
+    }> = [];
     vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
       corpos.push(JSON.parse(init.body));
       return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
@@ -170,7 +320,15 @@ describe('liveService metricas', () => {
     const session = await startLiveSession();
     session.stop();
 
-    expect(corpos[0]?.session?.audio).not.toHaveProperty('input');
+    expect(corpos[0]?.session?.audio?.input).toEqual({
+      noise_reduction: {
+        type: 'near_field',
+        strength: 0.5,
+      },
+      turn_detection: {
+        type: 'semantic_vad',
+      },
+    });
   });
 
   it('envia a tool end_conversation e avisa o app quando o modelo a chama', async () => {
@@ -222,5 +380,89 @@ describe('liveService metricas', () => {
     // A API live + delegation entrega o fim como response.completed.
     send({ type: 'response.completed' });
     expect(onResponseDone).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserva AI_SYSTEM_PROMPT, tag [[ENCERRAR_CONVERSA]], end_conversation e web_search nas instructions principais e da delegacao, sem start_inactivity_countdown', async () => {
+    const corpos: Array<{
+      session?: {
+        instructions?: string;
+        delegation?: {
+          responses?: {
+            instructions?: string;
+            tools?: Array<{ type?: string; name?: string }>;
+          };
+        };
+      };
+    }> = [];
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      corpos.push(JSON.parse(init.body));
+      return { ok: true, status: 201, json: async () => ({ transport: { sdp: 'answer' } }) };
+    });
+
+    const session = await startLiveSession({}, {
+      instructions: 'Contexto de localizacao: Av. Paulista, 1000, Sao Paulo - SP.',
+    });
+    session.stop();
+
+    const sentInstructions = corpos[0]?.session?.instructions ?? '';
+    const delegatedInstructions = corpos[0]?.session?.delegation?.responses?.instructions ?? '';
+    expect(sentInstructions).toContain('end_conversation');
+    expect(sentInstructions).toContain('[[ENCERRAR_CONVERSA]]');
+    expect(sentInstructions).toContain('Av. Paulista, 1000');
+    expect(sentInstructions.toLowerCase()).toMatch(/tr[aâ]nsito/);
+    expect(sentInstructions.toLowerCase()).toContain('clima');
+    expect(sentInstructions.toLowerCase()).toMatch(/transporte p[uú]blico/);
+    expect(delegatedInstructions).toContain('[[ENCERRAR_CONVERSA]]');
+    expect(delegatedInstructions).toContain('Av. Paulista, 1000');
+
+    const tools = corpos[0]?.session?.delegation?.responses?.tools ?? [];
+    expect(tools).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'web_search' }),
+        expect.objectContaining({ type: 'function', name: 'end_conversation' }),
+      ]),
+    );
+    expect(tools.some((t) => t.name === 'start_inactivity_countdown')).toBe(false);
+  });
+
+  it('aciona onAssistantThinking em eventos de delegacao/reasoning/busca', async () => {
+    const onEndRequested = vi.fn();
+    const onAssistantThinking = vi.fn();
+    await startLiveSession({
+      onEndRequested,
+      onAssistantThinking,
+    });
+
+    const send = (message: unknown) => channel.onmessage?.({ data: JSON.stringify(message) });
+
+    send({ type: 'response.created' });
+    send({ type: 'session.delegation.created' });
+    send({ type: 'response.reasoning.delta', delta: '...' });
+    send({ type: 'response.web_search_call.searching' });
+    expect(onAssistantThinking).toHaveBeenCalledTimes(4);
+    expect(onAssistantThinking).toHaveBeenNthCalledWith(1, true, 'response.created');
+    expect(onAssistantThinking).toHaveBeenNthCalledWith(2, true, 'session.delegation.created');
+    expect(onAssistantThinking).toHaveBeenNthCalledWith(3, true, 'response.reasoning.delta');
+    expect(onAssistantThinking).toHaveBeenNthCalledWith(4, true, 'response.web_search_call.searching');
+    expect(onEndRequested).not.toHaveBeenCalled();
+  });
+
+  it('faz fallback para audio: true se getUserMedia rejeitar constraints detalhadas com OverconstrainedError', async () => {
+    const getUserMediaMock = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('Constraint failed', 'OverconstrainedError'))
+      .mockResolvedValueOnce({ getTracks: () => [{ stop: () => undefined }] });
+    vi.stubGlobal('navigator', {
+      mediaDevices: { getUserMedia: getUserMediaMock },
+    });
+
+    const session = await startLiveSession();
+    session.stop();
+
+    expect(getUserMediaMock).toHaveBeenCalledTimes(2);
+    expect(getUserMediaMock).toHaveBeenNthCalledWith(1, {
+      audio: expect.objectContaining({ channelCount: 1 }),
+    });
+    expect(getUserMediaMock).toHaveBeenNthCalledWith(2, { audio: true });
   });
 });

@@ -5,35 +5,55 @@ import {
   AI_ERROR_REPLY,
   AI_MIC_UNAVAILABLE,
   AI_PROXY_UNAVAILABLE,
+  buildSessionInstructions,
+  hasAssistantCloseTag,
   isAiMockMode,
+  stripAssistantCloseTag,
 } from './config/ai';
 import { useAnalytics } from './context/AnalyticsContext';
-import { readPlayerBottomPadding, readPlayerSidebarPadding } from './playerLayout';
-import { startLiveSession, type LiveSession } from './services/liveService';
-import { loadLocationInstructions } from './services/locationContext';
 import {
+  computePlayerLayoutStyle,
+  readPlayerBottomPadding,
+  readPlayerSidebarPadding,
+} from './playerLayout';
+import { startLiveSession, type LiveSession } from './services/liveService';
+import {
+  type PlayerRuntimeContext,
+  type PlayerScreenDimensions,
+  extractPlayerRuntimeContext,
+  loadPlayerRuntimeContext,
+} from './services/locationContext';
+import {
+  type SecondaryWindowCommandEvent,
+  type SecondaryWindowContextPayload,
+  closeSecondaryApp,
   detectScreenEnvironment,
   getSecondaryWindowBridge,
+  hasPlayerAppliedLayoutScale,
+  isToggleCloseCommand,
+  setSecondaryIdlePaused,
 } from './screenEnvironment';
 
 const INACTIVITY_TIMEOUT_MS = 20000;
-// MUB de rua (janela secundaria, sem touch): 15s sem interacao fecha o app.
-// "Interacao" inclui fala do morador, texto da IA, audio da resposta tocando
-// e resposta pendente/conexao (guardas abaixo).
-const STREET_INACTIVITY_TIMEOUT_MS = 15000;
+// MUB de rua (janela secundaria, sem touch): 30s sem interacao fecha o app,
+// contados apenas apos o LLM concluir reasoning/resposta final e o audio terminar.
+const STREET_INACTIVITY_TIMEOUT_MS = 30000;
 const PLAYER_IDLE_RESET_CHANNEL = 'secondary-window:reset-idle';
-/** Espera a despedida falada da IA terminar antes de fechar a janela. */
+/** Espera a despedida falada da IA terminar antes de fechar. */
 const END_CONVERSATION_DELAY_MS = 5000;
 /**
- * Sem atividade por mais que isso o app para de renovar o guardrail de 60s do
- * player — depois de uma conversa, e o player que decide quando recolher.
+ * Evita que o evento do mesmo toque/clique de abertura feche a janela logo no 1o segundo.
  */
-const KEEPALIVE_ACTIVITY_WINDOW_MS = 15000;
+const TOGGLE_CLOSE_GRACE_MS = 1000;
 /**
- * Resposta pendente por mais que isso volta a contar inatividade — cobre o
- * caso da delegacao morrer sem devolver resposta (web_search travado).
+ * Enquanto houver atividade recente nos ultimos 30s o app renova o guardrail
+ * do player continuamente (sessao sem limite maximo de duracao).
  */
-const AWAITING_RESPONSE_MAX_MS = 120000;
+const KEEPALIVE_ACTIVITY_WINDOW_MS = 30000;
+/**
+ * Teto de seguranca caso a resposta/delegacao morra sem evento final.
+ */
+const AWAITING_RESPONSE_MAX_MS = 180000;
 
 /**
  * Fallback deterministico para encerrar a conversa: so com intencao REAL de
@@ -41,7 +61,10 @@ const AWAITING_RESPONSE_MAX_MS = 120000;
  * objeto (a conversa/o chat/o app) ou despedida direta.
  */
 const END_CONVERSATION_PHRASE_RE =
-  /(\btchau\b|\bat[eé] mais\b|\badeus\b|\bera s[oó] isso\b|(?:encerra|encerrar|finaliza|finalizar|fecha|fechar)\s+(?:a\s+conversa|o\s+chat|o\s+app|o\s+aplicativo|o\s+atendimento)|\bpode\s+(?:fechar|encerrar|finalizar)\b)/i;
+  /(\btchau\b|\bat[eé]\s+(?:mais|logo|breve)\b|\badeus\b|\bera\s+s[oó]\s+isso\b|\bj[aá]\s+terminei\b|\bn[aã]o\s+preciso\s+de\s+mais\s+nada\b|(?:encerra|encerrar|finaliza|finalizar|fecha|fechar|termina|terminar|desliga|desligar)\s+(?:a\s+conversa|essa\s+conversa|o\s+chat|esse\s+chat|o\s+app|o\s+aplicativo|o\s+atendimento|a\s+chamada|essa\s+chamada|aqui|por\s+aqui|pra\s+mim|para\s+mim|isso|tudo)\b|\bpode\s+(?:fechar|encerrar|finalizar|desligar|sair)\b|\bquero\s+(?:fechar|encerrar|finalizar|sair)\b)/i;
+
+const ASSISTANT_PREAMBLE_RE =
+  /(vou\s+(?:verificar|checar|pesquisar|buscar|consultar|olhar|conferir)|deixa\s+eu\s+(?:verificar|checar|pesquisar|buscar|ver|conferir)|um\s+(?:instante|momento|segundo)|s[oó]\s+um\s+(?:instante|momento|segundo)|aguarde|estou\s+(?:verificando|pesquisando|buscando|consultando))/i;
 
 type ChatRole = 'user' | 'assistant';
 type ConnectionState = 'live' | 'offline' | 'mock';
@@ -113,6 +136,15 @@ export default function App() {
   const hasTrackedPageViewRef = useRef(false);
   const [sidebarPadding, setSidebarPadding] = useState(() => readPlayerSidebarPadding());
   const [bottomPadding, setBottomPadding] = useState(readPlayerBottomPadding);
+  const [playerDimensions, setPlayerDimensions] =
+    useState<PlayerScreenDimensions | null>(null);
+  const [playerAppliedScale, setPlayerAppliedScale] = useState(() =>
+    hasPlayerAppliedLayoutScale(),
+  );
+  const [viewport, setViewport] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
   const [started, setStarted] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [phase, setPhase] = useState<VoicePhase>('idle');
@@ -126,12 +158,29 @@ export default function App() {
   const streamingIdRef = useRef<string | null>(null);
 
   // Estados em que o fechamento por inatividade NUNCA pode disparar:
-  // a conexao da sessao subindo e a resposta da IA pendente (a delegacao
-  // com web_search demora bem mais que o timeout).
+  // conexao subindo, raciocinio/busca/resposta do LLM pendente ou audio da IA tocando.
   const awaitingResponseSinceRef = useRef<number | null>(null);
+  const assistantSpeakingRef = useRef(false);
+  const delegationActiveRef = useRef(false);
+  const mountedAtRef = useRef(Date.now());
+  const lastIdlePausedRef = useRef<boolean | null>(null);
+
+  const syncPlayerIdlePause = useCallback(
+    (paused: boolean) => {
+      if (environment !== 'mub-rua') {
+        return;
+      }
+      if (lastIdlePausedRef.current === paused) {
+        return;
+      }
+      lastIdlePausedRef.current = paused;
+      setSecondaryIdlePaused(paused);
+    },
+    [environment],
+  );
 
   const isWaitingForSystem = useCallback((): boolean => {
-    if (phase === 'connecting') {
+    if (phase === 'connecting' || assistantSpeakingRef.current) {
       return true;
     }
     const since = awaitingResponseSinceRef.current;
@@ -163,17 +212,21 @@ export default function App() {
   }, [environment]);
 
   useEffect(() => {
-    const updatePadding = () => {
+    const updatePaddingAndViewport = () => {
       setSidebarPadding(readPlayerSidebarPadding());
       setBottomPadding(readPlayerBottomPadding());
+      setViewport({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
     };
 
-    window.addEventListener('storage', updatePadding);
-    window.addEventListener('resize', updatePadding);
+    window.addEventListener('storage', updatePaddingAndViewport);
+    window.addEventListener('resize', updatePaddingAndViewport);
 
     return () => {
-      window.removeEventListener('storage', updatePadding);
-      window.removeEventListener('resize', updatePadding);
+      window.removeEventListener('storage', updatePaddingAndViewport);
+      window.removeEventListener('resize', updatePaddingAndViewport);
     };
   }, []);
 
@@ -270,42 +323,72 @@ export default function App() {
     analytics.send('conversation_end', { reason: 'reset' });
   }, [analytics]);
 
-  // Encerramento da conversa: inatividade (MUB de rua) ou a propria IA chamando
-  // a tool end_conversation. No MUB de rua fecha a janela secundaria do player;
-  // no container (elevador) devolve o convite.
+  // Encerramento da conversa: inatividade (MUB de rua), comando do LLM
+  // (end_conversation) ou segundo clique no botao fisico.
+  // No MUB de rua fecha a janela secundaria do player; no container devolve o convite.
+  const pendingEndTimeoutRef = useRef<number | null>(null);
+
+  const cancelScheduledEnd = useCallback(() => {
+    if (pendingEndTimeoutRef.current === null) return;
+    window.clearTimeout(pendingEndTimeoutRef.current);
+    pendingEndTimeoutRef.current = null;
+    console.info('[ia] encerramento cancelado: morador voltou a falar');
+  }, []);
+
   const endConversation = useCallback(
-    (origin: 'inactivity' | 'llm') => {
+    (origin: 'inactivity' | 'llm' | 'button') => {
+      cancelScheduledEnd();
+      awaitingResponseSinceRef.current = null;
+      assistantSpeakingRef.current = false;
+      delegationActiveRef.current = false;
+      syncPlayerIdlePause(false);
+
       console.info(`[ia] encerrando conversa: origem=${origin}`);
       console.info(
         origin === 'inactivity'
-          ? '[App] 10s sem atividade no MUB de rua: fechando a janela.'
-          : '[App] Conversa encerrada pelo morador/IA: fechando o app.',
+          ? '[App] 30s sem atividade no MUB de rua: fechando a janela.'
+          : origin === 'button'
+            ? '[App] Botao pressionado com app aberto: fechando a janela.'
+            : '[App] Conversa encerrada pelo morador/IA: fechando o app.',
       );
       sessionRef.current?.stop();
       sessionRef.current = null;
-      analytics.send('conversation_end', {
-        reason: origin === 'inactivity' ? 'inactivity-close' : 'llm-end',
-      });
+
+      const analyticsReason =
+        origin === 'inactivity'
+          ? 'inactivity-close'
+          : origin === 'button'
+            ? 'button-toggle'
+            : 'llm-end';
+      analytics.send('conversation_end', { reason: analyticsReason });
 
       if (environment === 'mub-rua') {
-        getSecondaryWindowBridge()?.closeSecondaryWindow?.({
-          reason: origin === 'inactivity' ? 'inactivity' : 'conversation-end',
-        });
+        const closeReason =
+          origin === 'inactivity'
+            ? 'inactivity'
+            : origin === 'button'
+              ? 'button-toggle'
+              : 'conversation-end';
+        closeSecondaryApp(closeReason);
         return;
       }
 
       // Container: sem janela para fechar, volta ao convite.
       resetConversation();
     },
-    [analytics, environment, resetConversation],
+    [
+      analytics,
+      cancelScheduledEnd,
+      environment,
+      resetConversation,
+      syncPlayerIdlePause,
+    ],
   );
 
   /**
-   * Encerramento agendado: espera a despedida falada da IA terminar (~3s)
+   * Encerramento agendado: espera a despedida falada da IA terminar (~5s)
    * antes de fechar. Se o morador voltar a falar nesse intervalo, cancela.
    */
-  const pendingEndTimeoutRef = useRef<number | null>(null);
-
   const scheduleEnd = useCallback(
     (delayMs: number) => {
       if (pendingEndTimeoutRef.current !== null) return;
@@ -316,13 +399,6 @@ export default function App() {
     },
     [endConversation],
   );
-
-  const cancelScheduledEnd = useCallback(() => {
-    if (pendingEndTimeoutRef.current === null) return;
-    window.clearTimeout(pendingEndTimeoutRef.current);
-    pendingEndTimeoutRef.current = null;
-    console.info('[ia] encerramento cancelado: morador voltou a falar');
-  }, []);
 
   const streamingIdsRef = useRef<{ user?: string; assistant?: string }>({});
 
@@ -367,11 +443,17 @@ export default function App() {
 
           if (status === 'closed') {
             awaitingResponseSinceRef.current = null;
+            assistantSpeakingRef.current = false;
+            delegationActiveRef.current = false;
+            syncPlayerIdlePause(false);
             setPhase('idle');
           }
 
           if (status === 'error') {
             awaitingResponseSinceRef.current = null;
+            assistantSpeakingRef.current = false;
+            delegationActiveRef.current = false;
+            syncPlayerIdlePause(false);
             setConnection('offline');
             setPhase('idle');
             pushMessage({
@@ -394,31 +476,63 @@ export default function App() {
           // Morador voltou a falar: encerramento agendado (se houver) cai.
           cancelScheduledEnd();
           if (final) {
-            // Turno do morador completo: a resposta da IA fica pendente.
+            // Turno do morador completo: a resposta da IA fica pendente e pausa o idle do player.
+            delegationActiveRef.current = false;
             awaitingResponseSinceRef.current = Date.now();
+            syncPlayerIdlePause(true);
             console.info('[ia] turno do morador completo: aguardando resposta');
           }
           upsertTranscript('user', text, final);
         },
+        onAssistantThinking: (thinking, reason) => {
+          if (thinking) {
+            delegationActiveRef.current = true;
+            awaitingResponseSinceRef.current = Date.now();
+            lastActivityRef.current = Date.now();
+            syncPlayerIdlePause(true);
+            console.info(`[ia] LLM pensando (${reason ?? 'reasoning'})`);
+          }
+        },
         onAssistantText: (text, final) => {
           lastActivityRef.current = Date.now();
+          const hasCloseTag = hasAssistantCloseTag(text);
+          const cleanText = stripAssistantCloseTag(text);
+          if (cleanText || !final) {
+            upsertTranscript('assistant', cleanText, final);
+          }
+          if (hasCloseTag) {
+            console.info('[ia] tag de encerramento recebida do LLM');
+            scheduleEnd(END_CONVERSATION_DELAY_MS);
+            return;
+          }
           if (final) {
             console.info('[ia] resposta final da IA recebida');
+            // Em turnos diretos do gpt-live-1 (sem delegacao/reasoning e sem
+            // preambulo de espera), nao chega response.done: libera a espera.
+            if (
+              !delegationActiveRef.current &&
+              !ASSISTANT_PREAMBLE_RE.test(cleanText)
+            ) {
+              awaitingResponseSinceRef.current = null;
+              syncPlayerIdlePause(assistantSpeakingRef.current);
+            }
           }
-          upsertTranscript('assistant', text, final);
         },
         onResponseDone: () => {
-          // Fim real da resposta (response.done): so aqui a inatividade volta
-          // a contar — o texto pode ser um preambulo ("vou verificar...").
+          // Fim real da resposta (response.done): garante liberacao apos delegacao/preambulo.
+          delegationActiveRef.current = false;
           awaitingResponseSinceRef.current = null;
           lastActivityRef.current = Date.now();
+          syncPlayerIdlePause(assistantSpeakingRef.current);
           console.info('[ia] resposta concluida (response.done)');
         },
         onAssistantSpeech: (speaking) => {
-          // O audio da resposta toca DEPOIS do texto final: enquanto ha som,
-          // ha atividade e a inatividade nao pode fechar.
+          // O audio da resposta pode continuar tocando depois da entrega do texto final:
+          // enquanto assistantSpeakingRef for true, a contagem de 30s nao corre.
+          assistantSpeakingRef.current = speaking;
+          lastActivityRef.current = Date.now();
+          syncPlayerIdlePause(speaking || awaitingResponseSinceRef.current !== null);
           if (speaking) {
-            lastActivityRef.current = Date.now();
             console.info('[ia] IA falando (audio ativo)');
           } else {
             console.info('[ia] IA terminou de falar');
@@ -433,7 +547,11 @@ export default function App() {
           scheduleEnd(END_CONVERSATION_DELAY_MS);
         },
         },
-        { hudBottomPx: environment === 'container' ? Number.parseFloat(bottomPadding) || 0 : 0, instructions: locationInstructionsRef.current || undefined },
+        {
+          hudBottomPx:
+            environment === 'container' ? Number.parseFloat(bottomPadding) || 0 : 0,
+          instructions: buildSessionInstructions(locationInstructionsRef.current),
+        },
       );
 
       sessionRef.current = session;
@@ -447,36 +565,104 @@ export default function App() {
         '[App] Falha ao iniciar a sessão de voz.',
         error instanceof DOMException ? `${error.name}: ${error.message}` : error,
       );
-      const detail = error instanceof Error ? error.message : '';
+      const errorText = [
+        error instanceof Error ? error.name : '',
+        error instanceof Error ? error.message : String(error ?? ''),
+      ].join(' ');
       const message =
-        /permission|denied|notallowed|notfound|devicesnotfound|overconstrained/i.test(detail)
+        /permission|denied|notallowed|not\s*found|devicesnotfound|overconstrained/i.test(errorText)
           ? AI_MIC_UNAVAILABLE
           : AI_PROXY_UNAVAILABLE;
       pushMessage({ role: 'assistant', content: message });
       analytics.send('error', { phase: 'start', reason: 'start' });
     }
-  }, [analytics, bottomPadding, cancelScheduledEnd, endConversation, pushMessage, scheduleEnd, upsertTranscript]);
+  }, [
+    analytics,
+    bottomPadding,
+    cancelScheduledEnd,
+    endConversation,
+    environment,
+    pushMessage,
+    scheduleEnd,
+    syncPlayerIdlePause,
+    upsertTranscript,
+  ]);
 
-  // Contexto de localizacao (dados_predio.xml) para o prompt da IA. Busca uma
-  // vez, nunca bloqueia a conversa por mais de 2s e falha em silencio.
+  // Contexto de localizacao e dimensoes (SecondaryWindowContext ou dados_predio.xml).
+  // Busca uma vez, nunca bloqueia a conversa por mais de 2s e falha em silencio.
   const locationInstructionsRef = useRef<string>('');
-  const locationPromiseRef = useRef<Promise<string> | null>(null);
+  const runtimePromiseRef = useRef<Promise<PlayerRuntimeContext> | null>(null);
 
-  const ensureLocationInstructions = useCallback((): Promise<string> => {
-    if (!locationPromiseRef.current) {
-      locationPromiseRef.current = loadLocationInstructions()
-        .catch(() => '')
-        .then((text) => {
-          locationInstructionsRef.current = text;
-          return text;
-        });
-    }
-    return locationPromiseRef.current;
+  const logPlayerRuntimeContext = useCallback((ctx: PlayerRuntimeContext) => {
+    const appliedScale = hasPlayerAppliedLayoutScale();
+    setPlayerAppliedScale(appliedScale);
+    const dimsLabel = ctx.dimensions
+      ? `${ctx.dimensions.width}x${ctx.dimensions.height}@${ctx.dimensions.rotate}`
+      : 'none';
+    const localLabel =
+      [
+        ctx.location.endereco,
+        ctx.location.bairro,
+        ctx.location.cidade,
+        ctx.location.uf,
+      ]
+        .filter(Boolean)
+        .join(', ') || 'none';
+    console.info(
+      `[ia] contexto source=${ctx.source ?? 'none'} dims=${dimsLabel}` +
+        ` local=${localLabel} playerScale=${appliedScale ? 'sim' : 'nao'}`,
+    );
   }, []);
 
+  const ensurePlayerRuntimeContext = useCallback((): Promise<PlayerRuntimeContext> => {
+    if (!runtimePromiseRef.current) {
+      runtimePromiseRef.current = loadPlayerRuntimeContext(environment)
+        .catch(
+          (): PlayerRuntimeContext => ({
+            source: 'none',
+            location: {},
+            dimensions: null,
+            locationInstructions: '',
+          }),
+        )
+        .then((ctx) => {
+          if (ctx.locationInstructions) {
+            locationInstructionsRef.current = ctx.locationInstructions;
+          }
+          if (ctx.dimensions) {
+            setPlayerDimensions(ctx.dimensions);
+          }
+          logPlayerRuntimeContext(ctx);
+          return ctx;
+        });
+    }
+    return runtimePromiseRef.current;
+  }, [environment, logPlayerRuntimeContext]);
+
   useEffect(() => {
-    void ensureLocationInstructions();
-  }, [ensureLocationInstructions]);
+    void ensurePlayerRuntimeContext();
+
+    if (environment !== 'mub-rua') {
+      return undefined;
+    }
+
+    const handlePlayerReady = (event: Event) => {
+      const detail = (event as CustomEvent<SecondaryWindowContextPayload>).detail;
+      const extracted = extractPlayerRuntimeContext(detail);
+      if (extracted.locationInstructions) {
+        locationInstructionsRef.current = extracted.locationInstructions;
+      }
+      if (extracted.dimensions) {
+        setPlayerDimensions(extracted.dimensions);
+      }
+      logPlayerRuntimeContext(extracted);
+    };
+
+    window.addEventListener('player:ready', handlePlayerReady);
+    return () => {
+      window.removeEventListener('player:ready', handlePlayerReady);
+    };
+  }, [ensurePlayerRuntimeContext, environment, logPlayerRuntimeContext]);
 
   // Inicializacao automatica: parametro de diagnostico (?autostart=1) ou
   // MUB de rua, onde nao existe toque para abrir o chat. Espera o contexto
@@ -489,9 +675,51 @@ export default function App() {
       new URLSearchParams(window.location.search).get('autostart') === '1' ||
       environment === 'mub-rua'
     ) {
-      void ensureLocationInstructions().then(() => startConversation());
+      void ensurePlayerRuntimeContext().then(() => startConversation());
     }
-  }, [ensureLocationInstructions, environment, startConversation]);
+  }, [ensurePlayerRuntimeContext, environment, startConversation]);
+
+  // MUB de rua: segunda apertada no botao fisico fecha o app de IA (toggle),
+  // e responde ao fechamento gracioso solicitado pelo player.
+  useEffect(() => {
+    if (environment !== 'mub-rua') {
+      return undefined;
+    }
+
+    const handlePlayerCommand = (event: Event) => {
+      const detail = (event as CustomEvent<SecondaryWindowCommandEvent>).detail;
+      if (Date.now() - mountedAtRef.current < TOGGLE_CLOSE_GRACE_MS) {
+        return;
+      }
+      if (!isToggleCloseCommand(detail)) {
+        return;
+      }
+      console.info(
+        `[ia] comando de toggle recebido com app aberto (${detail?.command ?? detail?.button ?? 'button'}): fechando janela`,
+      );
+      endConversation('button');
+    };
+
+    window.addEventListener('player:command', handlePlayerCommand);
+
+    const bridge = getSecondaryWindowBridge();
+    const unsubscribeClosing = bridge?.onSecondaryWindowClosing?.((payload) => {
+      const reason =
+        payload && typeof payload === 'object' && 'reason' in payload
+          ? String((payload as { reason?: unknown }).reason ?? 'player-close')
+          : 'player-close';
+      sessionRef.current?.stop();
+      sessionRef.current = null;
+      bridge.confirmSecondaryWindowClose?.({ reason });
+    });
+
+    return () => {
+      window.removeEventListener('player:command', handlePlayerCommand);
+      if (typeof unsubscribeClosing === 'function') {
+        unsubscribeClosing();
+      }
+    };
+  }, [endConversation, environment]);
 
   useEffect(() => {
     if (!started) {
@@ -538,15 +766,31 @@ export default function App() {
   const isLive = phase === 'live';
   const micLabel = isLive ? 'Encerrar conversa' : 'Falar com a IA Eletromidia';
 
+  const effectiveWidth =
+    environment === 'mub-rua' && playerDimensions?.width
+      ? playerDimensions.width
+      : viewport.width;
+  const effectiveHeight =
+    environment === 'mub-rua' && playerDimensions?.height
+      ? playerDimensions.height
+      : viewport.height;
+  const layoutStyle = computePlayerLayoutStyle({
+    environment,
+    dimensions: playerDimensions,
+    sidebarPadding,
+    bottomPadding,
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
+    playerAppliedScale,
+  });
+
   return (
     <main
       className="ia-app"
-      style={{
-        // Reserva de sidebar/barra de servico e contrato do container
-        // (elevador/totem). Na janela do MUB de rua nao existe sidebar.
-        paddingRight: environment === 'container' ? sidebarPadding : '0px',
-        paddingBottom: environment === 'container' ? bottomPadding : '0px',
-      }}
+      data-screen-env={environment}
+      data-orientation={effectiveWidth > effectiveHeight ? 'landscape' : 'portrait'}
+      data-layout-size={effectiveHeight > 860 ? 'totem' : 'compact'}
+      style={layoutStyle}
     >
       {!started ? (
         <section className="ia-start" aria-label={AI_APP_NAME}>
