@@ -4,6 +4,7 @@ import { Analytics } from '@eletromidia/player-interativo-analytics/browser';
 
 import App from './App';
 import { AnalyticsProvider } from './context/AnalyticsContext';
+import { PlayerContextProvider } from './context/PlayerContext';
 import { getAnalyticsCollectorUrl } from './config/analytics';
 import { installPlayerActivityReporter } from './playerActivityReporter';
 import './styles.css';
@@ -19,7 +20,9 @@ const analytics = new Analytics({
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AnalyticsProvider analytics={analytics}>
-      <App />
+      <PlayerContextProvider>
+        <App />
+      </PlayerContextProvider>
     </AnalyticsProvider>
   </React.StrictMode>
 );

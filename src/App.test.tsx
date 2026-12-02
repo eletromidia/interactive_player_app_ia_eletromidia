@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import App from './App';
 import { AI_MIC_UNAVAILABLE, AI_PROXY_UNAVAILABLE } from './config/ai';
 import { AnalyticsProvider } from './context/AnalyticsContext';
+import { PlayerContextProvider } from './context/PlayerContext';
+import {
+  PLAYER_APP_ACTION_TYPE,
+  PLAYER_APP_DATA_TYPE,
+} from './context/playerContract';
 import { startLiveSession, type LiveHandlers } from './services/liveService';
 import type { AnalyticsClient } from './types';
 
@@ -57,7 +62,9 @@ describe('IA Eletromidia App', () => {
   function renderApp() {
     return render(
       <AnalyticsProvider analytics={analytics}>
-        <App />
+        <PlayerContextProvider>
+          <App />
+        </PlayerContextProvider>
       </AnalyticsProvider>,
     );
   }
@@ -1029,5 +1036,118 @@ describe('IA Eletromidia App', () => {
     await waitFor(() => {
       expect(screen.getByText(AI_MIC_UNAVAILABLE)).toBeInTheDocument();
     });
+  });
+
+  test('recebe PLAYER_APP_DATA via postMessage e aplica instructions e layout no container', async () => {
+    setScreenParam('container');
+    renderApp();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'container',
+            location: {
+              nome: 'totem_postmessage',
+              endereco: 'Av. Rebouças',
+              numero: '2500',
+              bairro: 'Pinheiros',
+              cidade: 'São Paulo',
+              uf: 'SP',
+            },
+            layout: {
+              dimensions: { width: 1080, height: 1920, rotate: 0 },
+              sidebarWidthPx: 150,
+              sidebarBottomReservePx: 90,
+              serviceBarHeightPx: 70,
+            },
+          },
+        }),
+      );
+    });
+
+    const main = screen.getByRole('main');
+    await waitFor(() => {
+      expect(main.style.paddingRight).toBe('150px');
+      expect(main.style.paddingBottom).toBe('160px');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Toque para conversar/i }));
+
+    await waitFor(() => {
+      expect(startLiveMock).toHaveBeenCalledTimes(1);
+    });
+
+    const callOptions = startLiveMock.mock.calls[0]?.[1];
+    expect(callOptions?.instructions).toContain('totem_postmessage');
+    expect(callOptions?.instructions).toContain('Av. Rebouças, 2500');
+  });
+
+  test('recebe PLAYER_APP_ACTION toggle-close (apos grace period) e closing via postMessage no mub-rua', async () => {
+    vi.useFakeTimers();
+    setScreenParam('mub-rua');
+    const confirmSecondaryWindowCloseMock = vi.fn();
+    (window as unknown as { electron: unknown }).electron = {
+      closeSecondaryWindow: closeSecondaryWindowMock,
+      confirmSecondaryWindowClose: confirmSecondaryWindowCloseMock,
+      ipcRenderer: { sendMessage: sendMessageMock },
+    };
+
+    renderApp();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Dentro do grace period (1000ms), toggle-close nao fecha
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'LEFT_SINGLE_PRESS',
+            button: 'left',
+          },
+        }),
+      );
+    });
+    expect(closeSecondaryWindowMock).not.toHaveBeenCalled();
+
+    // Apos grace period, toggle-close encerra conversa e fecha janela
+    await act(async () => {
+      vi.advanceTimersByTime(1100);
+      await Promise.resolve();
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'LEFT_SINGLE_PRESS',
+            button: 'left',
+          },
+        }),
+      );
+    });
+    expect(closeSecondaryWindowMock).toHaveBeenCalledWith({ reason: 'button-toggle' });
+
+    // Acao closing para sessao e confirma fechamento no bridge
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'closing',
+            reason: 'host-shutdown',
+          },
+        }),
+      );
+    });
+    expect(confirmSecondaryWindowCloseMock).toHaveBeenCalledWith({ reason: 'host-shutdown' });
+    vi.useRealTimers();
   });
 });

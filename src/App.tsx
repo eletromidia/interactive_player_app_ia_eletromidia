@@ -11,26 +11,12 @@ import {
   stripAssistantCloseTag,
 } from './config/ai';
 import { useAnalytics } from './context/AnalyticsContext';
-import {
-  computePlayerLayoutStyle,
-  readPlayerBottomPadding,
-  readPlayerSidebarPadding,
-} from './playerLayout';
+import { usePlayerContext } from './context/PlayerContext';
+import { computePlayerLayoutStyle } from './playerLayout';
 import { startLiveSession, type LiveSession } from './services/liveService';
 import {
-  type PlayerRuntimeContext,
-  type PlayerScreenDimensions,
-  extractPlayerRuntimeContext,
-  loadPlayerRuntimeContext,
-} from './services/locationContext';
-import {
-  type SecondaryWindowCommandEvent,
-  type SecondaryWindowContextPayload,
   closeSecondaryApp,
-  detectScreenEnvironment,
   getSecondaryWindowBridge,
-  hasPlayerAppliedLayoutScale,
-  isToggleCloseCommand,
   setSecondaryIdlePaused,
 } from './screenEnvironment';
 
@@ -132,19 +118,21 @@ function voiceHint(phase: VoicePhase): string {
 
 export default function App() {
   const analytics = useAnalytics();
-  const environment = detectScreenEnvironment();
+  const {
+    environment,
+    source: contextSource,
+    location: playerLocation,
+    dimensions: playerDimensions,
+    playerAppliedScale,
+    sidebarPadding,
+    bottomPadding,
+    viewport,
+    isReady: playerContextReady,
+    ensureReady: ensurePlayerRuntimeContext,
+    getLocationInstructions,
+    subscribeAction,
+  } = usePlayerContext();
   const hasTrackedPageViewRef = useRef(false);
-  const [sidebarPadding, setSidebarPadding] = useState(() => readPlayerSidebarPadding());
-  const [bottomPadding, setBottomPadding] = useState(readPlayerBottomPadding);
-  const [playerDimensions, setPlayerDimensions] =
-    useState<PlayerScreenDimensions | null>(null);
-  const [playerAppliedScale, setPlayerAppliedScale] = useState(() =>
-    hasPlayerAppliedLayoutScale(),
-  );
-  const [viewport, setViewport] = useState(() => ({
-    width: window.innerWidth,
-    height: window.innerHeight,
-  }));
   const [started, setStarted] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [phase, setPhase] = useState<VoicePhase>('idle');
@@ -210,25 +198,6 @@ export default function App() {
         ` autostart=${environment === 'mub-rua' ? 'sim' : 'nao'}`
     );
   }, [environment]);
-
-  useEffect(() => {
-    const updatePaddingAndViewport = () => {
-      setSidebarPadding(readPlayerSidebarPadding());
-      setBottomPadding(readPlayerBottomPadding());
-      setViewport({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
-    };
-
-    window.addEventListener('storage', updatePaddingAndViewport);
-    window.addEventListener('resize', updatePaddingAndViewport);
-
-    return () => {
-      window.removeEventListener('storage', updatePaddingAndViewport);
-      window.removeEventListener('resize', updatePaddingAndViewport);
-    };
-  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' });
@@ -550,7 +519,7 @@ export default function App() {
         {
           hudBottomPx:
             environment === 'container' ? Number.parseFloat(bottomPadding) || 0 : 0,
-          instructions: buildSessionInstructions(locationInstructionsRef.current),
+          instructions: buildSessionInstructions(getLocationInstructions()),
         },
       );
 
@@ -582,87 +551,40 @@ export default function App() {
     cancelScheduledEnd,
     endConversation,
     environment,
+    getLocationInstructions,
     pushMessage,
     scheduleEnd,
     syncPlayerIdlePause,
     upsertTranscript,
   ]);
 
-  // Contexto de localizacao e dimensoes (SecondaryWindowContext ou dados_predio.xml).
-  // Busca uma vez, nunca bloqueia a conversa por mais de 2s e falha em silencio.
-  const locationInstructionsRef = useRef<string>('');
-  const runtimePromiseRef = useRef<Promise<PlayerRuntimeContext> | null>(null);
-
-  const logPlayerRuntimeContext = useCallback((ctx: PlayerRuntimeContext) => {
-    const appliedScale = hasPlayerAppliedLayoutScale();
-    setPlayerAppliedScale(appliedScale);
-    const dimsLabel = ctx.dimensions
-      ? `${ctx.dimensions.width}x${ctx.dimensions.height}@${ctx.dimensions.rotate}`
+  useEffect(() => {
+    if (!playerContextReady) {
+      return;
+    }
+    const dimsLabel = playerDimensions
+      ? `${playerDimensions.width}x${playerDimensions.height}@${playerDimensions.rotate}`
       : 'none';
     const localLabel =
       [
-        ctx.location.endereco,
-        ctx.location.bairro,
-        ctx.location.cidade,
-        ctx.location.uf,
+        playerLocation.endereco,
+        playerLocation.bairro,
+        playerLocation.cidade,
+        playerLocation.uf,
       ]
         .filter(Boolean)
         .join(', ') || 'none';
     console.info(
-      `[ia] contexto source=${ctx.source ?? 'none'} dims=${dimsLabel}` +
-        ` local=${localLabel} playerScale=${appliedScale ? 'sim' : 'nao'}`,
+      `[ia] contexto source=${contextSource} dims=${dimsLabel}` +
+        ` local=${localLabel} playerScale=${playerAppliedScale ? 'sim' : 'nao'}`,
     );
-  }, []);
-
-  const ensurePlayerRuntimeContext = useCallback((): Promise<PlayerRuntimeContext> => {
-    if (!runtimePromiseRef.current) {
-      runtimePromiseRef.current = loadPlayerRuntimeContext(environment)
-        .catch(
-          (): PlayerRuntimeContext => ({
-            source: 'none',
-            location: {},
-            dimensions: null,
-            locationInstructions: '',
-          }),
-        )
-        .then((ctx) => {
-          if (ctx.locationInstructions) {
-            locationInstructionsRef.current = ctx.locationInstructions;
-          }
-          if (ctx.dimensions) {
-            setPlayerDimensions(ctx.dimensions);
-          }
-          logPlayerRuntimeContext(ctx);
-          return ctx;
-        });
-    }
-    return runtimePromiseRef.current;
-  }, [environment, logPlayerRuntimeContext]);
-
-  useEffect(() => {
-    void ensurePlayerRuntimeContext();
-
-    if (environment !== 'mub-rua') {
-      return undefined;
-    }
-
-    const handlePlayerReady = (event: Event) => {
-      const detail = (event as CustomEvent<SecondaryWindowContextPayload>).detail;
-      const extracted = extractPlayerRuntimeContext(detail);
-      if (extracted.locationInstructions) {
-        locationInstructionsRef.current = extracted.locationInstructions;
-      }
-      if (extracted.dimensions) {
-        setPlayerDimensions(extracted.dimensions);
-      }
-      logPlayerRuntimeContext(extracted);
-    };
-
-    window.addEventListener('player:ready', handlePlayerReady);
-    return () => {
-      window.removeEventListener('player:ready', handlePlayerReady);
-    };
-  }, [ensurePlayerRuntimeContext, environment, logPlayerRuntimeContext]);
+  }, [
+    contextSource,
+    playerAppliedScale,
+    playerContextReady,
+    playerDimensions,
+    playerLocation,
+  ]);
 
   // Inicializacao automatica: parametro de diagnostico (?autostart=1) ou
   // MUB de rua, onde nao existe toque para abrir o chat. Espera o contexto
@@ -680,46 +602,31 @@ export default function App() {
   }, [ensurePlayerRuntimeContext, environment, startConversation]);
 
   // MUB de rua: segunda apertada no botao fisico fecha o app de IA (toggle),
-  // e responde ao fechamento gracioso solicitado pelo player.
+  // e responde ao fechamento gracioso solicitado pelo player (via postMessage ou bridge legado).
   useEffect(() => {
-    if (environment !== 'mub-rua') {
-      return undefined;
-    }
-
-    const handlePlayerCommand = (event: Event) => {
-      const detail = (event as CustomEvent<SecondaryWindowCommandEvent>).detail;
-      if (Date.now() - mountedAtRef.current < TOGGLE_CLOSE_GRACE_MS) {
+    return subscribeAction((action) => {
+      if (action.action === 'closing') {
+        const reason = action.reason ?? 'player-close';
+        sessionRef.current?.stop();
+        sessionRef.current = null;
+        getSecondaryWindowBridge()?.confirmSecondaryWindowClose?.({ reason });
         return;
       }
-      if (!isToggleCloseCommand(detail)) {
-        return;
+
+      if (action.action === 'toggle-close') {
+        if (environment !== 'mub-rua') {
+          return;
+        }
+        if (Date.now() - mountedAtRef.current < TOGGLE_CLOSE_GRACE_MS) {
+          return;
+        }
+        console.info(
+          `[ia] comando de toggle recebido com app aberto (${action.command ?? action.button ?? 'button'}): fechando janela`,
+        );
+        endConversation('button');
       }
-      console.info(
-        `[ia] comando de toggle recebido com app aberto (${detail?.command ?? detail?.button ?? 'button'}): fechando janela`,
-      );
-      endConversation('button');
-    };
-
-    window.addEventListener('player:command', handlePlayerCommand);
-
-    const bridge = getSecondaryWindowBridge();
-    const unsubscribeClosing = bridge?.onSecondaryWindowClosing?.((payload) => {
-      const reason =
-        payload && typeof payload === 'object' && 'reason' in payload
-          ? String((payload as { reason?: unknown }).reason ?? 'player-close')
-          : 'player-close';
-      sessionRef.current?.stop();
-      sessionRef.current = null;
-      bridge.confirmSecondaryWindowClose?.({ reason });
     });
-
-    return () => {
-      window.removeEventListener('player:command', handlePlayerCommand);
-      if (typeof unsubscribeClosing === 'function') {
-        unsubscribeClosing();
-      }
-    };
-  }, [endConversation, environment]);
+  }, [endConversation, environment, subscribeAction]);
 
   useEffect(() => {
     if (!started) {
