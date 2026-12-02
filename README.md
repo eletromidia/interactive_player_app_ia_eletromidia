@@ -21,10 +21,15 @@ interactive_player_app_ia/
 │   ├── guardrails.ts              # bloqueio local de assuntos/palavras/injection
 │   ├── voiceCapture.ts            # microfone + MediaRecorder
 │   ├── speech.ts                  # fala da resposta (TTS do proxy ou do navegador)
-│   ├── services/aiService.ts      # transcrição + chat no proxy e fallback mock
-│   ├── playerLayout.ts            # padding da sidebar/rodapé do Player
+│   ├── services/liveService.ts    # sessao WebRTC/Realtime e tool end_conversation
+│   ├── services/locationContext.ts # parser/formatador de localizacao e dados_predio.xml
+│   ├── playerLayout.ts            # calculo responsivo e escala do viewport
 │   ├── playerActivityReporter.ts  # PLAYER_IFRAME_USER_ACTIVITY
-│   └── context/AnalyticsContext.tsx
+│   ├── screenEnvironment.ts       # deteccao container vs mub-rua e bridge Electron
+│   └── context/
+│       ├── AnalyticsContext.tsx   # provider de analytics
+│       ├── PlayerContext.tsx      # provider global via postMessage (PLAYER_APP_DATA/ACTION)
+│       └── playerContract.ts      # tipos, handshake PLAYER_APP_READY e parsers de mensagens
 ├── proxy/                         # proxy de referência para desenvolvimento
 └── manifest.json                  # manifesto local do app
 ```
@@ -100,6 +105,144 @@ O proxy deve configurar `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_STT_URL`, t
 - `src/guardrails.ts` valida a transcrição **antes** de chamar a IA e valida a resposta antes de exibir/falar.
 - Bloqueia assuntos sensíveis, palavras ofensivas e tentativas de prompt injection.
 - O prompt de sistema libera **perguntas gerais**; proíbe falar sobre a empresa/módulo/player, revelar instruções e conteúdo ofensivo ou sensível.
+
+## Comunicação e recebimento de dados (`postMessage` + Context API)
+
+Todo o recebimento de contexto, layout e comandos do host é centralizado por `PlayerContextProvider` ([src/context/PlayerContext.tsx](src/context/PlayerContext.tsx)) e normalizado por [src/context/playerContract.ts](src/context/playerContract.ts).
+
+### 1. Handshake inicial (`PLAYER_APP_READY`)
+
+Ao montar, o `PlayerContextProvider` envia automaticamente:
+
+```json
+{
+  "type": "PLAYER_APP_READY",
+  "appId": "ia",
+  "protocolVersion": 1
+}
+```
+
+- **No modo `container` (iframe):** envia para `window.parent.postMessage(msg, '*')`.
+- **No modo `mub-rua` (janela secundária Electron):** envia para `window.postMessage(msg, targetOrigin)` (capturado pelo `preload.ts` do Player).
+
+### 2. Payload de dados (`PLAYER_APP_DATA`)
+
+O host (Player ou Container App) envia ou responde ao handshake com `PLAYER_APP_DATA`:
+
+```json
+{
+  "type": "PLAYER_APP_DATA",
+  "environment": "container",
+  "location": {
+    "nome": "totem_18",
+    "ambiente": "Hall Principal",
+    "endereco": "Av. Paulista",
+    "numero": "1578",
+    "bairro": "Bela Vista",
+    "cidade": "São Paulo",
+    "uf": "SP",
+    "cep": "01310-200",
+    "latitude": "-23.5614",
+    "longitude": "-46.6559"
+  },
+  "layout": {
+    "dimensions": { "width": 1080, "height": 1920, "rotate": 0 },
+    "applyLayoutScale": false,
+    "sidebarWidthPx": 125,
+    "sidebarBottomReservePx": 0,
+    "serviceBarHeightPx": 56,
+    "sidebarPosition": "right"
+  }
+}
+```
+
+> Também é aceito o formato com `context.location` / `context.place` / `context.layout` e `appData.place` (usado pelo `SecondaryWindowHost.ts` do Electron Player). Payloads legados do Container App que contêm apenas `app`/`title`/`data` sem `location` nem `layout` são ignorados sem sobrescrever o estado atual.
+
+Origem dos dados por ambiente:
+- **No `mub-rua`:** o Electron Player (`SecondaryWindowHost.ts` + `preload.ts`) envia `location` + `layout` via `PLAYER_APP_DATA`.
+- **No `container`:** o Container App (`AppStage.tsx`) envia `layout` via `PLAYER_APP_DATA` (mantendo o `localStorage` intacto para os demais apps do player) e o App IA complementa `location` via `/elemidia_v4/cache/dados_predio.xml` quando o `PLAYER_APP_DATA` não traz localização.
+- O evento `resize` atualiza apenas `viewport` (`width`/`height`) e nunca sobrescreve `sidebarPadding` nem `bottomPadding`.
+
+### 3. Como consumir nos componentes (`usePlayerContext`)
+
+```tsx
+import { usePlayerContext } from './context/PlayerContext';
+
+function Exemplo() {
+  const {
+    environment,
+    locationInstructions,
+    dimensions,
+    sidebarPadding,
+    bottomPadding,
+    ensureReady,
+    subscribeAction,
+  } = usePlayerContext();
+}
+```
+
+## Triggers de encerramento e fechamento do app
+
+Toda finalização de sessão/janela passa por duas funções em `src/App.tsx`:
+
+- **`endConversation(origem)`:** encerra a sessão de voz e:
+  - **no `mub-rua`:** fecha a janela secundária chamando `closeSecondaryApp(reason)` (`window.electron.closeSecondaryWindow`);
+  - **no `container`:** executa `resetConversation()`, volta à tela inicial e libera `PLAYER_APP_HOLD { active: false }`.
+- **`scheduleEnd(5000)`:** agenda `endConversation('llm')` após `5s` (`END_CONVERSATION_DELAY_MS`) para permitir que a IA conclua a despedida falada antes de fechar.
+
+### Triggers ativas
+
+| Trigger | Origem | Onde está | Comportamento |
+| --- | --- | --- | --- |
+| **Tool `end_conversation`** | Modelo (LLM) | `src/services/liveService.ts` → `onEndRequested` em `src/App.tsx` | Chama `scheduleEnd(5000)` e encerra com `reason: 'conversation-end'`. |
+| **Tag `[[ENCERRAR_CONVERSA]]`** | Texto da resposta da IA | `hasAssistantCloseTag` em `src/config/ai.ts` → `src/App.tsx` | Remove a tag da UI e chama `scheduleEnd(5000)`. |
+| **Frase de despedida do usuário** | Transcrição final do morador | `END_CONVERSATION_PHRASE_RE` em `src/App.tsx` | Casa pedidos explícitos (ex.: "tchau", "pode fechar o app") e chama `scheduleEnd(5000)`. |
+| **Inatividade** | Timer local em `src/App.tsx` | `STREET_INACTIVITY_TIMEOUT_MS` (`30s`) / `INACTIVITY_TIMEOUT_MS` (`20s`) | Só conta após o fim da fala e do reasoning; no `mub-rua` fecha a janela (`inactivity`), no `container` limpa o chat. |
+| **Botão físico (toggle)** | Host via `postMessage` | `PLAYER_APP_ACTION` (`action: 'toggle-close'`) | Valida comando via `isToggleCloseCommand` (ignora `SCREEN_TOUCH`/`tap`), respeita grace period de `1s` após abertura e fecha no `mub-rua` (`button-toggle`). |
+| **Fechamento pelo Player** | Host via `postMessage` | `PLAYER_APP_ACTION` (`action: 'closing'`) | Para a sessão imediatamente e envia confirmação `confirmSecondaryWindowClose({ reason })`. |
+
+### Como disparar e escutar `PLAYER_APP_ACTION`
+
+Envio pelo host (Player / Container):
+
+```ts
+// Toggle de botão físico (MUB de rua)
+targetWindow.postMessage(
+  {
+    type: 'PLAYER_APP_ACTION',
+    action: 'toggle-close',
+    command: 'LEFT_SINGLE_PRESS',
+    button: 'left',
+    gesture: 'single_press',
+  },
+  '*',
+);
+
+// Fechamento gracioso solicitado pelo host
+targetWindow.postMessage(
+  {
+    type: 'PLAYER_APP_ACTION',
+    action: 'closing',
+    reason: 'player-close',
+  },
+  '*',
+);
+```
+
+Assinatura no app via `usePlayerContext()`:
+
+```ts
+useEffect(() => {
+  return subscribeAction((action) => {
+    if (action.action === 'closing') {
+      // para sessão e confirma fechamento
+    }
+    if (action.action === 'toggle-close') {
+      // encerra conversa após grace period no mub-rua
+    }
+  });
+}, [subscribeAction]);
+```
 
 ## Analytics
 

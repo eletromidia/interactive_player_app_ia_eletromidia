@@ -8,6 +8,7 @@ import { PlayerContextProvider } from './context/PlayerContext';
 import {
   PLAYER_APP_ACTION_TYPE,
   PLAYER_APP_DATA_TYPE,
+  PLAYER_APP_READY_TYPE,
 } from './context/playerContract';
 import { startLiveSession, type LiveHandlers } from './services/liveService';
 import type { AnalyticsClient } from './types';
@@ -59,10 +60,10 @@ describe('IA Eletromidia App', () => {
     setScreenParam('container');
   });
 
-  function renderApp() {
+  function renderApp(options?: { readyTimeoutMs?: number }) {
     return render(
       <AnalyticsProvider analytics={analytics}>
-        <PlayerContextProvider>
+        <PlayerContextProvider readyTimeoutMs={options?.readyTimeoutMs ?? 0}>
           <App />
         </PlayerContextProvider>
       </AnalyticsProvider>,
@@ -476,20 +477,31 @@ describe('IA Eletromidia App', () => {
   });
 
   test('autostart do mub de rua espera o contexto de localizacao', async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      text: async () =>
-        '<?xml version="1.0"?><predio><nome>totem_18</nome><cidade>Sao Paulo</cidade><estado>SP</estado></predio>',
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
     setScreenParam('mub-rua');
-    renderApp();
+    renderApp({ readyTimeoutMs: 1500 });
+
+    await Promise.resolve();
+    expect(startLiveMock).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'mub-rua',
+            location: {
+              nome: 'totem_18',
+              cidade: 'Sao Paulo',
+              uf: 'SP',
+            },
+          },
+        }),
+      );
+    });
 
     await waitFor(() => {
       expect(startLiveMock).toHaveBeenCalledTimes(1);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(startLiveMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -499,19 +511,37 @@ describe('IA Eletromidia App', () => {
   });
 
   test('no mub de rua nao reserva padding de sidebar do container', () => {
-    window.localStorage.setItem('player.sidebarWidthPx', '300');
-
     setScreenParam('mub-rua');
     const { container: street } = renderApp();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'mub-rua',
+            layout: { sidebarWidthPx: 300 },
+          },
+        }),
+      );
+    });
     const streetApp = street.querySelector('.ia-app') as HTMLElement;
     expect(streetApp.style.paddingRight).toBe('0px');
 
     setScreenParam('container');
     const { container: withSidebar } = renderApp();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'container',
+            layout: { sidebarWidthPx: 300 },
+          },
+        }),
+      );
+    });
     const containerApp = withSidebar.querySelector('.ia-app') as HTMLElement;
     expect(containerApp.style.paddingRight).toBe('300px');
-
-    window.localStorage.removeItem('player.sidebarWidthPx');
   });
 
   test('nao fecha enquanto a IA ainda esta falando o resultado', async () => {
@@ -697,39 +727,52 @@ describe('IA Eletromidia App', () => {
     vi.useRealTimers();
   });
 
-  test('no mub-rua usa contexto injetado (location + dimensoes dados_predio) nas instructions e no layout', async () => {
-    (window as unknown as { __SECONDARY_WINDOW_CONTEXT__?: unknown })
-      .__SECONDARY_WINDOW_CONTEXT__ = {
-      context: {
-        location: {
-          endereco: 'Av. Paulista',
-          numero: '1578',
-          bairro: 'Bela Vista',
-          cidade: 'Sao Paulo',
-          uf: 'SP',
-          latitude: -23.5614,
-          longitude: -46.6559,
-        },
-        layout: { fullWidth: 1080, fullHeight: 1920, rotate: 0 },
-      },
-      appData: {
-        place: {
-          name: 'MUB_PAULISTA_1578',
-          channelWidth: 1080,
-          channelHeight: 1920,
-          rotation: 0,
-        },
-      },
-    };
+  test('no mub-rua usa contexto recebido via postMessage (location + dimensoes) nas instructions e no layout', async () => {
     window.innerWidth = 540;
     window.innerHeight = 960;
 
+    const replyOnReady = (event: MessageEvent) => {
+      if ((event.data as { type?: unknown })?.type !== PLAYER_APP_READY_TYPE) {
+        return;
+      }
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'mub-rua',
+            context: {
+              location: {
+                endereco: 'Av. Paulista',
+                numero: '1578',
+                bairro: 'Bela Vista',
+                cidade: 'Sao Paulo',
+                uf: 'SP',
+                latitude: -23.5614,
+                longitude: -46.6559,
+              },
+              layout: { fullWidth: 1080, fullHeight: 1920, rotate: 0 },
+            },
+            appData: {
+              place: {
+                name: 'MUB_PAULISTA_1578',
+                channelWidth: 1080,
+                channelHeight: 1920,
+                rotation: 0,
+              },
+            },
+          },
+        }),
+      );
+    };
+    window.addEventListener('message', replyOnReady);
+
     setScreenParam('mub-rua');
-    const { container } = renderApp();
+    const { container } = renderApp({ readyTimeoutMs: 1500 });
 
     await waitFor(() => {
       expect(startLiveMock).toHaveBeenCalledTimes(1);
     });
+    window.removeEventListener('message', replyOnReady);
 
     const callOptions = startLiveMock.mock.calls[0]?.[1];
     expect(callOptions?.instructions).toContain('end_conversation');
@@ -744,13 +787,9 @@ describe('IA Eletromidia App', () => {
     expect(mainEl.style.width).toBe('1080px');
     expect(mainEl.style.height).toBe('1920px');
     expect(mainEl.style.transform).toBe('scale(0.5, 0.5)');
-
-    delete (window as unknown as { __SECONDARY_WINDOW_CONTEXT__?: unknown })
-      .__SECONDARY_WINDOW_CONTEXT__;
   });
 
   test('no container mantem comportamento isolado com padding da sidebar sem transform do mub-rua', async () => {
-    window.localStorage.setItem('player.sidebarWidthPx', '250');
     const fetchMock = vi.fn(async () => ({
       ok: true,
       text: async () =>
@@ -760,6 +799,18 @@ describe('IA Eletromidia App', () => {
 
     setScreenParam('container');
     const { container } = renderApp();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_DATA_TYPE,
+            environment: 'container',
+            layout: { sidebarWidthPx: 250 },
+          },
+        }),
+      );
+    });
 
     const mainEl = container.querySelector('.ia-app') as HTMLElement;
     expect(mainEl.dataset.screenEnv).toBe('container');
@@ -778,8 +829,6 @@ describe('IA Eletromidia App', () => {
     const callOptions = startLiveMock.mock.calls[0]?.[1];
     expect(callOptions?.instructions).toContain('end_conversation');
     expect(callOptions?.instructions).toContain('Rua Bela Cintra, 100');
-
-    window.localStorage.removeItem('player.sidebarWidthPx');
   });
 
   test('no mub-rua, fecha ao apertar o botao uma segunda vez apos grace period e ignora SCREEN_TOUCH', async () => {
@@ -795,8 +844,14 @@ describe('IA Eletromidia App', () => {
     // Comando imediato na abertura (dentro de 1s) nao fecha para evitar duplo disparo do clique inicial.
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('player:command', {
-          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'LEFT_SINGLE_PRESS',
+            button: 'left',
+            gesture: 'single_press',
+          },
         }),
       );
     });
@@ -809,8 +864,14 @@ describe('IA Eletromidia App', () => {
     });
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('player:command', {
-          detail: { command: 'SCREEN_TOUCH', button: 'screen', gesture: 'tap' },
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'SCREEN_TOUCH',
+            button: 'screen',
+            gesture: 'tap',
+          },
         }),
       );
     });
@@ -819,8 +880,14 @@ describe('IA Eletromidia App', () => {
     // Segunda apertada de botao fisico depois do grace period fecha o app de IA.
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('player:command', {
-          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'LEFT_SINGLE_PRESS',
+            button: 'left',
+            gesture: 'single_press',
+          },
         }),
       );
     });
@@ -829,7 +896,7 @@ describe('IA Eletromidia App', () => {
     vi.useRealTimers();
   });
 
-  test('no container, player:command nao fecha janela nem encerra conversa', async () => {
+  test('no container, PLAYER_APP_ACTION toggle-close nao fecha janela nem encerra conversa', async () => {
     vi.useFakeTimers();
     setScreenParam('container');
     renderApp();
@@ -845,8 +912,14 @@ describe('IA Eletromidia App', () => {
 
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('player:command', {
-          detail: { command: 'LEFT_SINGLE_PRESS', button: 'left', gesture: 'single_press' },
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'toggle-close',
+            command: 'LEFT_SINGLE_PRESS',
+            button: 'left',
+            gesture: 'single_press',
+          },
         }),
       );
     });

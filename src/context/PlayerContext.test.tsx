@@ -70,7 +70,7 @@ const SAMPLE_XML = `<?xml version="1.0" encoding="UTF-8"?>
   </predio>
 </dados>`;
 
-describe('PlayerContextProvider', () => {
+describe('PlayerContextProvider (contrato unificado via postMessage)', () => {
   const originalParent = window.parent;
 
   beforeEach(() => {
@@ -141,19 +141,24 @@ describe('PlayerContextProvider', () => {
     );
   });
 
-  it('atualiza contexto ao receber PLAYER_APP_DATA via postMessage e resolve ensureReady imediatamente', async () => {
+  it('recebe PLAYER_APP_DATA via postMessage, resolve ensureReady e nao sobrescreve padding no resize', async () => {
+    window.localStorage.setItem('player.sidebarWidthPx', '999');
+
     render(
       <PlayerContextProvider>
         <Consumer />
       </PlayerContextProvider>,
     );
 
+    // Ignora localStorage legado mesmo no container
+    expect(screen.getByTestId('sidebar').textContent).toBe('0px');
+
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
           data: {
             type: PLAYER_APP_DATA_TYPE,
-            environment: 'mub-rua',
+            environment: 'container',
             location: {
               nome: 'mub_1',
               endereco: 'Av. Paulista',
@@ -183,16 +188,20 @@ describe('PlayerContextProvider', () => {
     expect(screen.getByTestId('scale').textContent).toBe('true');
     expect(screen.getByTestId('sidebar').textContent).toBe('120px');
     expect(screen.getByTestId('bottom').textContent).toBe('140px');
+
+    // resize atualiza apenas viewport sem zerar padding vindo do postMessage
+    act(() => {
+      window.innerWidth = 800;
+      window.innerHeight = 1422;
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(screen.getByTestId('viewport').textContent).toBe('800x1422');
+    expect(screen.getByTestId('sidebar').textContent).toBe('120px');
+    expect(screen.getByTestId('bottom').textContent).toBe('140px');
   });
 
-  it('ensureReady resolve pelo fallback de dados_predio.xml e localStorage no container quando postMessage nao chega', async () => {
-    window.localStorage.setItem('player.sidebarWidthPx', '260');
-    window.localStorage.setItem('player.sidebarBottomReservePx', '50');
-    window.localStorage.setItem(
-      'player.servicebarConfig',
-      JSON.stringify({ alturaBarraFlat: 90 }),
-    );
-
+  it('no container mescla layout do PLAYER_APP_DATA com location do dados_predio.xml', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
@@ -204,7 +213,7 @@ describe('PlayerContextProvider', () => {
     let resolvedPromise: ReturnType<ReturnType<typeof usePlayerContext>['ensureReady']> | undefined;
 
     render(
-      <PlayerContextProvider>
+      <PlayerContextProvider readyTimeoutMs={0}>
         <Consumer
           onReadyPromise={(p) => {
             resolvedPromise = p;
@@ -213,67 +222,45 @@ describe('PlayerContextProvider', () => {
       </PlayerContextProvider>,
     );
 
-    expect(screen.getByTestId('sidebar').textContent).toBe('260px');
-    expect(screen.getByTestId('bottom').textContent).toBe('140px');
-
-    screen.getByText('ensure').click();
-    const resolved = await resolvedPromise;
-
-    expect(resolved?.source).toBe('dados_predio');
-    expect(resolved?.locationInstructions).toContain('Av. Brigadeiro Faria Lima, 3477');
-    await waitFor(() => {
-      expect(screen.getByTestId('source').textContent).toBe('dados_predio');
-      expect(screen.getByTestId('ready').textContent).toBe('true');
-    });
-
-    // storage update continua funcionando no container
-    act(() => {
-      window.localStorage.setItem('player.sidebarWidthPx', '300');
-      window.dispatchEvent(new Event('storage'));
-    });
-    expect(screen.getByTestId('sidebar').textContent).toBe('300px');
-
-    // se PLAYER_APP_DATA chegar depois do fallback, atualiza sem perder dados; payload legado vazio nao apaga
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
           data: {
             type: PLAYER_APP_DATA_TYPE,
-            app: { id: 'ia' },
-            title: 'IA',
-          },
-        }),
-      );
-    });
-    expect(screen.getByTestId('instructions').textContent).toContain(
-      'Av. Brigadeiro Faria Lima, 3477',
-    );
-
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: {
-            type: PLAYER_APP_DATA_TYPE,
-            location: {
-              endereco: 'Rua Augusta',
-              numero: '500',
-              cidade: 'São Paulo',
-              uf: 'SP',
+            environment: 'container',
+            layout: {
+              sidebarWidthPx: 140,
+              sidebarBottomReservePx: 0,
+              serviceBarHeightPx: 60,
+              dimensions: { width: 800, height: 1422, rotate: 0 },
             },
           },
         }),
       );
     });
-    expect(screen.getByTestId('instructions').textContent).toContain('Rua Augusta, 500');
+
+    screen.getByText('ensure').click();
+    const resolved = await resolvedPromise;
+
+    await waitFor(() => {
+      expect(screen.getByTestId('instructions').textContent).toContain(
+        'Av. Brigadeiro Faria Lima, 3477',
+      );
+    });
+    expect(resolved?.locationInstructions).toContain('Av. Brigadeiro Faria Lima, 3477');
+    expect(screen.getByTestId('sidebar').textContent).toBe('140px');
+    expect(screen.getByTestId('bottom').textContent).toBe('60px');
     expect(screen.getByTestId('dims').textContent).toBe('800x1422@0');
   });
 
-  it('mantem fallback legado (player:ready, player:command, onSecondaryWindowClosing) e entrega PLAYER_APP_ACTION no subscribeAction', async () => {
+  it('entrega PLAYER_APP_ACTION no subscribeAction e ignora eventos legados (player:ready, player:command, onSecondaryWindowClosing)', async () => {
     window.history.pushState({}, '', '/?screen=mub-rua');
     let closingCallback: ((payload: unknown) => void) | undefined;
 
     (window as unknown as { electron: unknown }).electron = {
-      getSecondaryContext: vi.fn(async () => null),
+      getSecondaryContext: vi.fn(async () => ({
+        context: { location: { endereco: 'Legado Bridge', cidade: 'SP', uf: 'SP' } },
+      })),
       onSecondaryWindowClosing: vi.fn((cb: (payload: unknown) => void) => {
         closingCallback = cb;
         return () => {};
@@ -283,14 +270,14 @@ describe('PlayerContextProvider', () => {
     const actions: ParsedPlayerAppAction[] = [];
 
     render(
-      <PlayerContextProvider>
+      <PlayerContextProvider readyTimeoutMs={0}>
         <Consumer onAction={(action) => actions.push(action)} />
       </PlayerContextProvider>,
     );
 
     screen.getByText('subscribe').click();
 
-    // Evento legado player:ready
+    // Eventos legados devem ser ignorados
     act(() => {
       window.dispatchEvent(
         new CustomEvent('player:ready', {
@@ -306,10 +293,18 @@ describe('PlayerContextProvider', () => {
           },
         }),
       );
+      window.dispatchEvent(
+        new CustomEvent('player:command', {
+          detail: { command: 'RIGHT_SINGLE_PRESS', button: 'right' },
+        }),
+      );
+      closingCallback?.({ reason: 'legacy-close' });
     });
-    expect(screen.getByTestId('instructions').textContent).toContain('Rua Bela Cintra, 100');
 
-    // Acao unificada PLAYER_APP_ACTION
+    expect(screen.getByTestId('instructions').textContent).toBe('');
+    expect(actions).toEqual([]);
+
+    // Apenas PLAYER_APP_ACTION via postMessage deve disparar
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -321,26 +316,54 @@ describe('PlayerContextProvider', () => {
           },
         }),
       );
-    });
-
-    // Evento legado player:command
-    act(() => {
       window.dispatchEvent(
-        new CustomEvent('player:command', {
-          detail: { command: 'RIGHT_SINGLE_PRESS', button: 'right' },
+        new MessageEvent('message', {
+          data: {
+            type: PLAYER_APP_ACTION_TYPE,
+            action: 'closing',
+            reason: 'player-shutdown',
+          },
         }),
       );
     });
 
-    // Bridge legado onSecondaryWindowClosing
-    act(() => {
-      closingCallback?.({ reason: 'player-shutdown' });
-    });
-
     expect(actions).toEqual([
       expect.objectContaining({ action: 'toggle-close', button: 'left' }),
-      expect.objectContaining({ action: 'toggle-close', button: 'right' }),
       { action: 'closing', reason: 'player-shutdown' },
     ]);
+  });
+
+  it('ensureReady resolve apos readyTimeoutMs quando PLAYER_APP_DATA nao chega no mub-rua', async () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/?screen=mub-rua');
+
+    let resolved = false;
+    let readyPromise: Promise<unknown> | undefined;
+
+    render(
+      <PlayerContextProvider readyTimeoutMs={200}>
+        <Consumer
+          onReadyPromise={(p) => {
+            readyPromise = p.then((res) => {
+              resolved = true;
+              return res;
+            });
+          }}
+        />
+      </PlayerContextProvider>,
+    );
+
+    screen.getByText('ensure').click();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(resolved).toBe(false);
+
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+      await readyPromise;
+    });
+    expect(resolved).toBe(true);
+    vi.useRealTimers();
   });
 });

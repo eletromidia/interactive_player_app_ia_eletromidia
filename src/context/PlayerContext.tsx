@@ -10,24 +10,14 @@ import {
 } from 'react';
 
 import {
-  readPlayerBottomPadding,
-  readPlayerSidebarPadding,
-} from '../playerLayout';
-import {
   type ScreenEnvironment,
-  type SecondaryWindowCommandEvent,
-  type SecondaryWindowContextPayload,
   detectScreenEnvironment,
-  getSecondaryWindowBridge,
-  hasPlayerAppliedLayoutScale,
-  isToggleCloseCommand,
 } from '../screenEnvironment';
 import {
   type LocationContext,
   type PlayerRuntimeContext,
   type PlayerRuntimeContextSource,
   type PlayerScreenDimensions,
-  extractPlayerRuntimeContext,
   loadPlayerRuntimeContext,
 } from '../services/locationContext';
 import {
@@ -57,6 +47,8 @@ export interface PlayerContextValue {
   ) => () => void;
 }
 
+const DEFAULT_READY_TIMEOUT_MS = 1500;
+
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 
 function postReadyHandshake(environment: ScreenEnvironment): void {
@@ -78,7 +70,13 @@ function postReadyHandshake(environment: ScreenEnvironment): void {
   window.postMessage(msg, targetOrigin);
 }
 
-export function PlayerContextProvider({ children }: { children: ReactNode }) {
+export function PlayerContextProvider({
+  children,
+  readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
+}: {
+  children: ReactNode;
+  readyTimeoutMs?: number;
+}) {
   const [environment] = useState<ScreenEnvironment>(() =>
     detectScreenEnvironment(),
   );
@@ -88,15 +86,9 @@ export function PlayerContextProvider({ children }: { children: ReactNode }) {
   const [dimensions, setDimensions] = useState<PlayerScreenDimensions | null>(
     null,
   );
-  const [playerAppliedScale, setPlayerAppliedScale] = useState(() =>
-    hasPlayerAppliedLayoutScale(),
-  );
-  const [sidebarPadding, setSidebarPadding] = useState(() =>
-    readPlayerSidebarPadding(),
-  );
-  const [bottomPadding, setBottomPadding] = useState(() =>
-    readPlayerBottomPadding(),
-  );
+  const [playerAppliedScale, setPlayerAppliedScale] = useState(false);
+  const [sidebarPadding, setSidebarPadding] = useState('0px');
+  const [bottomPadding, setBottomPadding] = useState('0px');
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 0,
     height: typeof window !== 'undefined' ? window.innerHeight : 0,
@@ -110,8 +102,8 @@ export function PlayerContextProvider({ children }: { children: ReactNode }) {
   const postMessageHasLocationRef = useRef(false);
   const postMessageHasDimensionsRef = useRef(false);
   const postMessageHasDataRef = useRef(false);
-  const fallbackSettledRef = useRef(false);
-  const fallbackPromiseRef = useRef<Promise<PlayerRuntimeContext> | null>(null);
+  const readySettledRef = useRef(false);
+  const xmlSettledRef = useRef(false);
   const readyWaitersRef = useRef<Array<(ctx: PlayerRuntimeContext) => void>>(
     [],
   );
@@ -131,6 +123,7 @@ export function PlayerContextProvider({ children }: { children: ReactNode }) {
   );
 
   const flushReadyWaiters = useCallback(() => {
+    readySettledRef.current = true;
     if (readyWaitersRef.current.length === 0) {
       return;
     }
@@ -187,8 +180,16 @@ export function PlayerContextProvider({ children }: { children: ReactNode }) {
 
         sourceRef.current = 'postmessage';
         setSource('postmessage');
-        setIsReady(true);
-        flushReadyWaiters();
+
+        const canResolve =
+          environment === 'mub-rua' ||
+          postMessageHasLocationRef.current ||
+          xmlSettledRef.current;
+
+        if (canResolve) {
+          setIsReady(true);
+          flushReadyWaiters();
+        }
         return;
       }
 
@@ -198,143 +199,79 @@ export function PlayerContextProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    window.addEventListener('message', handleMessage);
-
-    const handleStorageAndResize = () => {
-      setSidebarPadding(readPlayerSidebarPadding());
-      setBottomPadding(readPlayerBottomPadding());
-      setViewport({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
-    };
-
     const handleResize = () => {
       setViewport({
         width: window.innerWidth,
         height: window.innerHeight,
       });
-      if (environment === 'container') {
-        setSidebarPadding(readPlayerSidebarPadding());
-        setBottomPadding(readPlayerBottomPadding());
-      }
     };
 
-    if (environment === 'container') {
-      window.addEventListener('storage', handleStorageAndResize);
-    }
+    window.addEventListener('message', handleMessage);
     window.addEventListener('resize', handleResize);
 
-    // Fallback retrocompatível para hosts antigos (player:ready / player:command / onSecondaryWindowClosing)
-    const handleLegacyReady = (event: Event) => {
-      const detail = (event as CustomEvent<SecondaryWindowContextPayload>)
-        .detail;
-      const extracted = extractPlayerRuntimeContext(detail);
-      if (extracted.locationInstructions) {
-        locationRef.current = extracted.location;
-        locationInstructionsRef.current = extracted.locationInstructions;
-        setLocation(extracted.location);
-        setLocationInstructions(extracted.locationInstructions);
-      }
-      if (extracted.dimensions) {
-        dimensionsRef.current = extracted.dimensions;
-        setDimensions(extracted.dimensions);
-      }
-      setPlayerAppliedScale(hasPlayerAppliedLayoutScale());
-      if (!postMessageHasDataRef.current && extracted.source) {
-        sourceRef.current = extracted.source;
-        setSource(extracted.source);
-      }
-      setIsReady(true);
-      flushReadyWaiters();
-    };
-
-    const handleLegacyCommand = (event: Event) => {
-      const detail = (event as CustomEvent<SecondaryWindowCommandEvent>)
-        .detail;
-      if (!isToggleCloseCommand(detail)) {
-        return;
-      }
-      emitAction({
-        action: 'toggle-close',
-        command: detail?.command,
-        button: detail?.button,
-        gesture: detail?.gesture,
-      });
-    };
-
-    let unsubscribeClosing: (() => void) | void;
-    if (environment === 'mub-rua') {
-      window.addEventListener('player:ready', handleLegacyReady);
-      window.addEventListener('player:command', handleLegacyCommand);
-
-      const bridge = getSecondaryWindowBridge();
-      unsubscribeClosing = bridge?.onSecondaryWindowClosing?.((payload) => {
-        const reason =
-          payload && typeof payload === 'object' && 'reason' in payload
-            ? String(
-                (payload as { reason?: unknown }).reason ?? 'player-close',
-              )
-            : 'player-close';
-        emitAction({ action: 'closing', reason });
-      });
-    }
-
-    // Inicia handshake + carregamento de fallback em paralelo
     postReadyHandshake(environment);
 
-    fallbackPromiseRef.current = loadPlayerRuntimeContext(environment)
-      .catch(
-        (): PlayerRuntimeContext => ({
-          source: 'none',
-          location: {},
-          dimensions: null,
-          locationInstructions: '',
-        }),
-      )
-      .then((ctx) => {
-        fallbackSettledRef.current = true;
+    let readyTimer: ReturnType<typeof setTimeout> | undefined;
 
-        if (!postMessageHasLocationRef.current && ctx.locationInstructions) {
-          locationRef.current = ctx.location;
-          locationInstructionsRef.current = ctx.locationInstructions;
-          setLocation(ctx.location);
-          setLocationInstructions(ctx.locationInstructions);
-        }
-        if (!postMessageHasDimensionsRef.current && ctx.dimensions) {
-          dimensionsRef.current = ctx.dimensions;
-          setDimensions(ctx.dimensions);
-        }
-        if (!postMessageHasDataRef.current) {
-          const nextSource = ctx.source ?? 'none';
-          sourceRef.current = nextSource;
-          setSource(nextSource);
-          setPlayerAppliedScale(hasPlayerAppliedLayoutScale());
-        }
+    if (environment === 'container') {
+      void loadPlayerRuntimeContext('container')
+        .catch(
+          (): PlayerRuntimeContext => ({
+            source: 'none',
+            location: {},
+            dimensions: null,
+            locationInstructions: '',
+          }),
+        )
+        .then((ctx) => {
+          xmlSettledRef.current = true;
 
+          if (!postMessageHasLocationRef.current && ctx.locationInstructions) {
+            locationRef.current = ctx.location;
+            locationInstructionsRef.current = ctx.locationInstructions;
+            setLocation(ctx.location);
+            setLocationInstructions(ctx.locationInstructions);
+          }
+          if (!postMessageHasDimensionsRef.current && ctx.dimensions) {
+            dimensionsRef.current = ctx.dimensions;
+            setDimensions(ctx.dimensions);
+          }
+          if (!postMessageHasDataRef.current) {
+            const nextSource = ctx.source ?? 'none';
+            sourceRef.current = nextSource;
+            setSource(nextSource);
+          }
+
+          setIsReady(true);
+          flushReadyWaiters();
+        });
+    } else if (readyTimeoutMs <= 0) {
+      setIsReady(true);
+      flushReadyWaiters();
+    } else {
+      readyTimer = setTimeout(() => {
         setIsReady(true);
         flushReadyWaiters();
-        return currentRuntimeSnapshot();
-      });
+      }, readyTimeoutMs);
+    }
 
     return () => {
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('resize', handleResize);
-      if (environment === 'container') {
-        window.removeEventListener('storage', handleStorageAndResize);
-      }
-      if (environment === 'mub-rua') {
-        window.removeEventListener('player:ready', handleLegacyReady);
-        window.removeEventListener('player:command', handleLegacyCommand);
-        if (typeof unsubscribeClosing === 'function') {
-          unsubscribeClosing();
-        }
+      if (readyTimer !== undefined) {
+        clearTimeout(readyTimer);
       }
     };
-  }, [currentRuntimeSnapshot, emitAction, environment, flushReadyWaiters]);
+  }, [
+    currentRuntimeSnapshot,
+    emitAction,
+    environment,
+    flushReadyWaiters,
+    readyTimeoutMs,
+  ]);
 
   const ensureReady = useCallback((): Promise<PlayerRuntimeContext> => {
-    if (postMessageHasDataRef.current || fallbackSettledRef.current) {
+    if (readySettledRef.current) {
       return Promise.resolve(currentRuntimeSnapshot());
     }
     return new Promise((resolve) => {
